@@ -9,11 +9,13 @@ pub const RING_CAPACITY_SAMPLES: usize = 2 * 16_000;
 pub struct AudioRing {
     buffer: Vec<i16>,
     written: u64,
+    /// Where the microphone last opened: nothing before it is read back.
+    opened_at: u64,
 }
 
 impl AudioRing {
     pub fn new(capacity: usize) -> Self {
-        Self { buffer: vec![0; capacity], written: 0 }
+        Self { buffer: vec![0; capacity], written: 0, opened_at: 0 }
     }
 
     /// Total samples ever written (monotonic, never wraps).
@@ -38,12 +40,19 @@ impl AudioRing {
         self.written += samples.len() as u64;
     }
 
+    /// The microphone has just opened: what the ring holds is from when it
+    /// was last open, another moment, and is never read back.
+    pub fn forget(&mut self) {
+        self.opened_at = self.written;
+    }
+
     /// Samples in the absolute range `from..to` (positions in the monotonic
-    /// stream), clamped to what the ring still holds and what has been written.
+    /// stream), clamped to what the ring still holds, what has been written,
+    /// and what came since the microphone opened.
     pub fn snapshot(&self, from: u64, to: u64) -> Vec<i16> {
         let capacity = self.buffer.len() as u64;
         let end = to.min(self.written);
-        let start = from.max(self.written.saturating_sub(capacity));
+        let start = from.max(self.written.saturating_sub(capacity)).max(self.opened_at);
         if start >= end {
             return Vec::new();
         }
@@ -68,6 +77,17 @@ mod tests {
 
     fn ramp(from: i16, count: usize) -> Vec<i16> {
         (0..count).map(|i| from + i as i16).collect()
+    }
+
+    #[test]
+    fn nothing_from_before_the_microphone_opened_is_read_back() {
+        let mut ring = AudioRing::new(8);
+        ring.write(&ramp(0, 6));
+        ring.forget();
+        assert!(ring.recent(8).is_empty());
+        ring.write(&ramp(6, 2));
+        assert_eq!(ramp(6, 2), ring.recent(8));
+        assert_eq!(ramp(6, 2), ring.snapshot(0, 8));
     }
 
     #[test]

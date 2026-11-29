@@ -175,6 +175,24 @@ fn a_stopped_pipeline_hears_nothing() {
 }
 
 #[test]
+fn a_rewind_stops_where_the_microphone_opened() {
+    let run = run(Host::default(), false);
+    let audio = wav("oww_parity.wav");
+    let (before, after) = audio.split_at(48_000);
+    for read in before.chunks(READ) {
+        run.pipeline.push_audio(read);
+    }
+    run.pipeline.mic_opened();
+    let opened = &after[..1_440];
+    for read in opened.chunks(READ) {
+        run.pipeline.push_audio(read);
+    }
+    let feed = run.pipeline.arm(2.0).unwrap();
+    assert_eq!(opened[..], feed.try_iter().collect::<Vec<_>>().concat()[..]);
+    run.pipeline.disarm();
+}
+
+#[test]
 fn a_feed_starts_with_the_preroll_in_100_ms_slices_then_live_audio() {
     let run = run(Host::default(), false);
     let audio = wav("oww_parity.wav");

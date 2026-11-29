@@ -343,4 +343,47 @@ if(NOT ANDROID)
             ${sherpa_onnx_host_SOURCE_DIR}/sherpa_onnx/lib/libonnxruntime.so
             $<TARGET_FILE_DIR:ari_voice_native>
     )
+
+    # espeak-ng, which turns text into the phonemes a Piper voice speaks:
+    # sherpa-onnx stopped doing that itself in 2.0. ari-voice opens
+    # libespeak-ng.so.1 at run time and needs 1.53's
+    # espeak_TextToPhonemesWithTerminator, which tells it the punctuation that
+    # ended each clause, so this is 1.53.0's release commit, which isn't
+    # tagged yet. Its own build, apart from ours: it compiles its
+    # dictionaries with the espeak-ng it has just built. Only the phonemizer
+    # is wanted, so nothing that makes sound is built.
+    include(ExternalProject)
+    ExternalProject_Add(
+        espeak_ng_host
+        URL https://github.com/espeak-ng/espeak-ng/archive/ba5caab863c3ff167cbeb2c248241e72685e740d.tar.gz
+        URL_HASH SHA256=4aa3e8846cfd407a13796f7edbd8667d602d972978c67ebe1a6a289831b197ef
+        DOWNLOAD_NAME espeak-ng-1.53.0.tar.gz
+        CMAKE_ARGS
+            -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+            -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+            -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
+            -DCMAKE_INSTALL_LIBDIR=lib
+            -DBUILD_SHARED_LIBS=ON
+            -DUSE_ASYNC=OFF
+            -DUSE_MBROLA=OFF
+            -DUSE_LIBSONIC=OFF
+            -DUSE_LIBPCAUDIO=OFF
+            -DUSE_KLATT=OFF
+            -DUSE_SPEECHPLAYER=OFF
+            -DESPEAK_BUILD_MANPAGES=OFF
+    )
+    # Its own step, so a rebuilt espeak-ng is copied even when our library
+    # doesn't relink.
+    ExternalProject_Add_Step(
+        espeak_ng_host beside_ours
+        DEPENDEES install
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            <INSTALL_DIR>/lib/libespeak-ng.so.1
+            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            <INSTALL_DIR>/share/espeak-ng-data
+            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/espeak-ng-data
+    )
+    add_dependencies(ari_voice_native espeak_ng_host)
 endif()

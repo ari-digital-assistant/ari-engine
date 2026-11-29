@@ -275,6 +275,13 @@ impl VoicePipeline {
         }
     }
 
+    /// A frontend that opens the microphone only to listen has just opened
+    /// it: what the ring holds is from the last time, and a turn's rewind
+    /// must not replay it as the user's first words.
+    pub fn mic_opened(&self) {
+        self.capture().ring.forget();
+    }
+
     /// Mid-conversation: audio still fills the ring, but nothing is detected.
     pub fn set_wake_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);

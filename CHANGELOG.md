@@ -17,6 +17,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Speaking with Piper voices, for frontends without a platform voice (the desktop):
+  `ari_voice::tts::Speaker` voices text a sentence at a time, `ari_voice::tts_voices`
+  lists the voices offered per language (twelve English and two Italian), each with its
+  files' checksums, a preview, its licence and the credit it asks for, and
+  `ari_voice::espeak` turns text into the phonemes a Piper voice reads. The voices are
+  Ari's own conversions of Piper 1.5's releases, hosted as ari-tools' `tts-voices-1`
+  release; Piper 1.5's vowel clusters are spoken as one phoneme each, as Piper does. The
+  `voice_sample` example says a line in a voice, which is how the previews are made. sherpa-onnx 2.0 no longer does that
+  itself, so `native/voice/build-host.sh` now also builds espeak-ng (1.53.0's release
+  commit, for `espeak_TextToPhonemesWithTerminator`) and its data into
+  `target/voice-native/`. espeak-ng is GPL-3.0; ari-voice opens it at run time and
+  Android doesn't use it.
+- `ari_voice::sherpa::OfflineTts`: sherpa-onnx's VITS synthesiser through its C API,
+  taking phonemes.
+- `VoicePipeline::mic_opened`, for a frontend that opens the microphone only to listen: a
+  turn's rewind no longer replays what the microphone heard the last time it was open.
 - `ari_core::envelope`: a skill's presentation envelope parsed into types (cards, alerts,
   notifications and every action slot), with the defaults and leniency Android's
   `PresentationEnvelope.kt` had, which it replaces. `ari-ffi` exposes it as

@@ -9,13 +9,17 @@
 //! including the Kotlin API's own defaults where they differ from the C API's
 //! (Whisper's tail padding is 1000 there, -1 here). A recogniser is shared by
 //! threads; a stream belongs to the one thread that made it and is freed there.
+//!
+//! [`OfflineTts`] voices Piper's VITS voices for frontends without a platform
+//! voice. It takes phonemes, not text: sherpa-onnx dropped espeak-ng in 2.0,
+//! so [`crate::espeak`] makes them.
 
 // The C names are CamelCase, and c_api! binds by name.
 #![allow(non_snake_case)]
 
 mod sys;
 
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
@@ -31,6 +35,10 @@ type OnlineRec = sys::SherpaOnnxOnlineRecognizer;
 type OnlineStr = sys::SherpaOnnxOnlineStream;
 type OfflineRec = sys::SherpaOnnxOfflineRecognizer;
 type OfflineStr = sys::SherpaOnnxOfflineStream;
+type Tts = sys::SherpaOnnxOfflineTts;
+type Audio = sys::SherpaOnnxGeneratedAudio;
+/// `SherpaOnnxGeneratedAudioProgressCallbackWithArg`, which Ari never passes.
+type Progress = Option<unsafe extern "C" fn(*const f32, i32, f32, *mut c_void) -> i32>;
 
 ari_native::c_api! {
     /// The parts of `c-api.h` Ari uses, each field its name without `SherpaOnnx`.
@@ -54,6 +62,11 @@ ari_native::c_api! {
         DecodeOfflineStream: fn(*const OfflineRec, *const OfflineStr);
         GetOfflineStreamResult: fn(*const OfflineStr) -> *const sys::SherpaOnnxOfflineRecognizerResult;
         DestroyOfflineRecognizerResult: fn(*const sys::SherpaOnnxOfflineRecognizerResult);
+        CreateOfflineTts: fn(*const sys::SherpaOnnxOfflineTtsConfig) -> *const Tts;
+        DestroyOfflineTts: fn(*const Tts);
+        OfflineTtsSampleRate: fn(*const Tts) -> i32;
+        OfflineTtsGenerateWithConfig: fn(*const Tts, *const c_char, *const sys::SherpaOnnxGenerationConfig, Progress, *mut c_void) -> *const Audio;
+        DestroyOfflineTtsGeneratedAudio: fn(*const Audio);
     }
 }
 
@@ -335,6 +348,107 @@ impl Drop for OfflineRecognizer {
     fn drop(&mut self) {
         // SAFETY: the last reference.
         unsafe { (self.api.DestroyOfflineRecognizer)(self.ptr.as_ptr()) }
+    }
+}
+
+/// A Piper voice as sherpa-onnx's conversions ship it: the VITS model, with
+/// the metadata sherpa reads added, and its phonemes' ids.
+#[derive(Debug, Clone)]
+pub struct VitsFiles {
+    pub model: PathBuf,
+    pub tokens: PathBuf,
+}
+
+/// How a VITS voice samples, from its Piper config's `inference`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VitsScales {
+    pub noise: f32,
+    pub noise_w: f32,
+    /// Above 1 is slower.
+    pub length: f32,
+}
+
+/// A loaded voice. Voices one sentence at a time, on whichever thread holds it.
+pub struct OfflineTts {
+    api: &'static Api,
+    ptr: NonNull<Tts>,
+}
+
+// SAFETY: moved between threads at most, never shared (not Sync): nothing
+// says sherpa's synthesiser takes two sentences at once.
+unsafe impl Send for OfflineTts {}
+
+impl OfflineTts {
+    pub fn vits(files: &VitsFiles, scales: VitsScales) -> Result<Self, String> {
+        let api = api()?;
+        let mut s = Strings::default();
+        // SAFETY: as for the recognisers' configs.
+        let mut config: sys::SherpaOnnxOfflineTtsConfig = unsafe { std::mem::zeroed() };
+        let vits = &mut config.model.vits;
+        vits.model = s.path(&files.model)?;
+        vits.tokens = s.path(&files.tokens)?;
+        vits.noise_scale = scales.noise;
+        vits.noise_scale_w = scales.noise_w;
+        vits.length_scale = scales.length;
+        config.model.num_threads = 2;
+        config.model.provider = s.of("cpu")?;
+        config.max_num_sentences = 1;
+        // SAFETY: a complete config whose strings outlive the call.
+        let ptr = unsafe { (api.CreateOfflineTts)(&config) };
+        let ptr = NonNull::new(ptr.cast_mut()).ok_or("sherpa-onnx would not load the voice")?;
+        Ok(Self { api, ptr })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        // SAFETY: a live synthesiser.
+        unsafe { (self.api.OfflineTtsSampleRate)(self.ptr.as_ptr()) }.max(0) as u32
+    }
+
+    /// Voice one sentence of Piper phonemes, as [`crate::espeak::phonemize`]
+    /// gives them. Mono samples in [-1, 1] at [`sample_rate`](Self::sample_rate).
+    pub fn voice(&self, phonemes: &str) -> Result<Vec<f32>, String> {
+        let codepoints: Vec<i32> = phonemes.chars().map(|c| c as i32).collect();
+        if codepoints.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lens = [codepoints.len() as i32];
+        // SAFETY: all-zero is the C API's own starting point for this config.
+        let mut config: sys::SherpaOnnxGenerationConfig = unsafe { std::mem::zeroed() };
+        config.speed = 1.0;
+        config.silence_scale = 0.2;
+        config.phoneme_codepoints = codepoints.as_ptr();
+        config.phoneme_codepoints_lens = lens.as_ptr();
+        config.phoneme_codepoints_num_sentences = 1;
+        // SAFETY: a live synthesiser and a config whose arrays outlive the
+        // call; the text is ignored for the phonemes. The audio is copied
+        // and freed before returning.
+        unsafe {
+            let audio = (self.api.OfflineTtsGenerateWithConfig)(
+                self.ptr.as_ptr(),
+                c"".as_ptr(),
+                &config,
+                None,
+                std::ptr::null_mut(),
+            );
+            if audio.is_null() {
+                return Err("sherpa-onnx would not voice it".into());
+            }
+            let samples = match (*audio).n {
+                n if n > 0 && !(*audio).samples.is_null() => {
+                    std::slice::from_raw_parts((*audio).samples, n as usize).to_vec()
+                }
+                _ => Vec::new(),
+            };
+            (self.api.DestroyOfflineTtsGeneratedAudio)(audio);
+            Ok(samples)
+        }
+    }
+}
+
+impl Drop for OfflineTts {
+    fn drop(&mut self) {
+        // SAFETY: a live synthesiser, never used again.
+        unsafe { (self.api.DestroyOfflineTts)(self.ptr.as_ptr()) }
     }
 }
 

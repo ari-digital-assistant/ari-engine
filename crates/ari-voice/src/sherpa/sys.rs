@@ -2,7 +2,7 @@
 //! `sherpa-onnx/c-api/c-api.h` at tag v2.0.1 and checked in, not built:
 //!
 //! ```sh
-//! bindgen c-api.h --allowlist-type 'SherpaOnnx(Online|Offline)(Recognizer|Stream)(Config|Result)?' \
+//! bindgen c-api.h --allowlist-type 'SherpaOnnx(Online|Offline)(Recognizer|Stream)(Config|Result)?|SherpaOnnxOfflineTts(Config)?|SherpaOnnxGeneratedAudio|SherpaOnnxGenerationConfig' \
 //!     --no-doc-comments --use-core --rust-target 1.85
 //! ```
 //!
@@ -940,4 +940,411 @@ const _: () = {
         [::core::mem::offset_of!(SherpaOnnxOfflineRecognizerResult, segment_texts_arr) - 112usize];
     ["Offset of field: SherpaOnnxOfflineRecognizerResult::segment_count"]
         [::core::mem::offset_of!(SherpaOnnxOfflineRecognizerResult, segment_count) - 120usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxOfflineTtsVitsModelConfig {
+    pub model: *const ::core::ffi::c_char,
+    pub lexicon: *const ::core::ffi::c_char,
+    pub tokens: *const ::core::ffi::c_char,
+    pub data_dir: *const ::core::ffi::c_char,
+    pub noise_scale: f32,
+    pub noise_scale_w: f32,
+    pub length_scale: f32,
+    pub dict_dir: *const ::core::ffi::c_char,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SherpaOnnxOfflineTtsVitsModelConfig"]
+        [::core::mem::size_of::<SherpaOnnxOfflineTtsVitsModelConfig>() - 56usize];
+    ["Alignment of SherpaOnnxOfflineTtsVitsModelConfig"]
+        [::core::mem::align_of::<SherpaOnnxOfflineTtsVitsModelConfig>() - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsVitsModelConfig::model"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsVitsModelConfig, model) - 0usize];
+    ["Offset of field: SherpaOnnxOfflineTtsVitsModelConfig::lexicon"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsVitsModelConfig, lexicon) - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsVitsModelConfig::tokens"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsVitsModelConfig, tokens) - 16usize];
+    ["Offset of field: SherpaOnnxOfflineTtsVitsModelConfig::data_dir"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsVitsModelConfig, data_dir) - 24usize];
+    ["Offset of field: SherpaOnnxOfflineTtsVitsModelConfig::noise_scale"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsVitsModelConfig, noise_scale) - 32usize];
+    ["Offset of field: SherpaOnnxOfflineTtsVitsModelConfig::noise_scale_w"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsVitsModelConfig, noise_scale_w) - 36usize];
+    ["Offset of field: SherpaOnnxOfflineTtsVitsModelConfig::length_scale"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsVitsModelConfig, length_scale) - 40usize];
+    ["Offset of field: SherpaOnnxOfflineTtsVitsModelConfig::dict_dir"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsVitsModelConfig, dict_dir) - 48usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxOfflineTtsMatchaModelConfig {
+    pub acoustic_model: *const ::core::ffi::c_char,
+    pub vocoder: *const ::core::ffi::c_char,
+    pub lexicon: *const ::core::ffi::c_char,
+    pub tokens: *const ::core::ffi::c_char,
+    pub data_dir: *const ::core::ffi::c_char,
+    pub noise_scale: f32,
+    pub length_scale: f32,
+    pub dict_dir: *const ::core::ffi::c_char,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SherpaOnnxOfflineTtsMatchaModelConfig"]
+        [::core::mem::size_of::<SherpaOnnxOfflineTtsMatchaModelConfig>() - 56usize];
+    ["Alignment of SherpaOnnxOfflineTtsMatchaModelConfig"]
+        [::core::mem::align_of::<SherpaOnnxOfflineTtsMatchaModelConfig>() - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsMatchaModelConfig::acoustic_model"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsMatchaModelConfig, acoustic_model) - 0usize];
+    ["Offset of field: SherpaOnnxOfflineTtsMatchaModelConfig::vocoder"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsMatchaModelConfig, vocoder) - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsMatchaModelConfig::lexicon"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsMatchaModelConfig, lexicon) - 16usize];
+    ["Offset of field: SherpaOnnxOfflineTtsMatchaModelConfig::tokens"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsMatchaModelConfig, tokens) - 24usize];
+    ["Offset of field: SherpaOnnxOfflineTtsMatchaModelConfig::data_dir"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsMatchaModelConfig, data_dir) - 32usize];
+    ["Offset of field: SherpaOnnxOfflineTtsMatchaModelConfig::noise_scale"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsMatchaModelConfig, noise_scale) - 40usize];
+    ["Offset of field: SherpaOnnxOfflineTtsMatchaModelConfig::length_scale"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsMatchaModelConfig, length_scale) - 44usize];
+    ["Offset of field: SherpaOnnxOfflineTtsMatchaModelConfig::dict_dir"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsMatchaModelConfig, dict_dir) - 48usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxOfflineTtsKokoroModelConfig {
+    pub model: *const ::core::ffi::c_char,
+    pub voices: *const ::core::ffi::c_char,
+    pub tokens: *const ::core::ffi::c_char,
+    pub data_dir: *const ::core::ffi::c_char,
+    pub length_scale: f32,
+    pub dict_dir: *const ::core::ffi::c_char,
+    pub lexicon: *const ::core::ffi::c_char,
+    pub lang: *const ::core::ffi::c_char,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SherpaOnnxOfflineTtsKokoroModelConfig"]
+        [::core::mem::size_of::<SherpaOnnxOfflineTtsKokoroModelConfig>() - 64usize];
+    ["Alignment of SherpaOnnxOfflineTtsKokoroModelConfig"]
+        [::core::mem::align_of::<SherpaOnnxOfflineTtsKokoroModelConfig>() - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKokoroModelConfig::model"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKokoroModelConfig, model) - 0usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKokoroModelConfig::voices"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKokoroModelConfig, voices) - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKokoroModelConfig::tokens"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKokoroModelConfig, tokens) - 16usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKokoroModelConfig::data_dir"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKokoroModelConfig, data_dir) - 24usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKokoroModelConfig::length_scale"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKokoroModelConfig, length_scale) - 32usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKokoroModelConfig::dict_dir"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKokoroModelConfig, dict_dir) - 40usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKokoroModelConfig::lexicon"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKokoroModelConfig, lexicon) - 48usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKokoroModelConfig::lang"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKokoroModelConfig, lang) - 56usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxOfflineTtsKittenModelConfig {
+    pub model: *const ::core::ffi::c_char,
+    pub voices: *const ::core::ffi::c_char,
+    pub tokens: *const ::core::ffi::c_char,
+    pub data_dir: *const ::core::ffi::c_char,
+    pub length_scale: f32,
+    pub lexicon: *const ::core::ffi::c_char,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SherpaOnnxOfflineTtsKittenModelConfig"]
+        [::core::mem::size_of::<SherpaOnnxOfflineTtsKittenModelConfig>() - 48usize];
+    ["Alignment of SherpaOnnxOfflineTtsKittenModelConfig"]
+        [::core::mem::align_of::<SherpaOnnxOfflineTtsKittenModelConfig>() - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKittenModelConfig::model"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKittenModelConfig, model) - 0usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKittenModelConfig::voices"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKittenModelConfig, voices) - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKittenModelConfig::tokens"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKittenModelConfig, tokens) - 16usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKittenModelConfig::data_dir"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKittenModelConfig, data_dir) - 24usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKittenModelConfig::length_scale"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKittenModelConfig, length_scale) - 32usize];
+    ["Offset of field: SherpaOnnxOfflineTtsKittenModelConfig::lexicon"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsKittenModelConfig, lexicon) - 40usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxOfflineTtsZipvoiceModelConfig {
+    pub tokens: *const ::core::ffi::c_char,
+    pub encoder: *const ::core::ffi::c_char,
+    pub decoder: *const ::core::ffi::c_char,
+    pub vocoder: *const ::core::ffi::c_char,
+    pub data_dir: *const ::core::ffi::c_char,
+    pub lexicon: *const ::core::ffi::c_char,
+    pub feat_scale: f32,
+    pub t_shift: f32,
+    pub target_rms: f32,
+    pub guidance_scale: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SherpaOnnxOfflineTtsZipvoiceModelConfig"]
+        [::core::mem::size_of::<SherpaOnnxOfflineTtsZipvoiceModelConfig>() - 64usize];
+    ["Alignment of SherpaOnnxOfflineTtsZipvoiceModelConfig"]
+        [::core::mem::align_of::<SherpaOnnxOfflineTtsZipvoiceModelConfig>() - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsZipvoiceModelConfig::tokens"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsZipvoiceModelConfig, tokens) - 0usize];
+    ["Offset of field: SherpaOnnxOfflineTtsZipvoiceModelConfig::encoder"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsZipvoiceModelConfig, encoder) - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsZipvoiceModelConfig::decoder"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsZipvoiceModelConfig, decoder) - 16usize];
+    ["Offset of field: SherpaOnnxOfflineTtsZipvoiceModelConfig::vocoder"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsZipvoiceModelConfig, vocoder) - 24usize];
+    ["Offset of field: SherpaOnnxOfflineTtsZipvoiceModelConfig::data_dir"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsZipvoiceModelConfig, data_dir) - 32usize];
+    ["Offset of field: SherpaOnnxOfflineTtsZipvoiceModelConfig::lexicon"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsZipvoiceModelConfig, lexicon) - 40usize];
+    ["Offset of field: SherpaOnnxOfflineTtsZipvoiceModelConfig::feat_scale"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsZipvoiceModelConfig, feat_scale) - 48usize];
+    ["Offset of field: SherpaOnnxOfflineTtsZipvoiceModelConfig::t_shift"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsZipvoiceModelConfig, t_shift) - 52usize];
+    ["Offset of field: SherpaOnnxOfflineTtsZipvoiceModelConfig::target_rms"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsZipvoiceModelConfig, target_rms) - 56usize];
+    ["Offset of field: SherpaOnnxOfflineTtsZipvoiceModelConfig::guidance_scale"][::core::mem::offset_of!(
+        SherpaOnnxOfflineTtsZipvoiceModelConfig,
+        guidance_scale
+    ) - 60usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxOfflineTtsPocketModelConfig {
+    pub lm_flow: *const ::core::ffi::c_char,
+    pub lm_main: *const ::core::ffi::c_char,
+    pub encoder: *const ::core::ffi::c_char,
+    pub decoder: *const ::core::ffi::c_char,
+    pub text_conditioner: *const ::core::ffi::c_char,
+    pub vocab_json: *const ::core::ffi::c_char,
+    pub token_scores_json: *const ::core::ffi::c_char,
+    pub voice_embedding_cache_capacity: i32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SherpaOnnxOfflineTtsPocketModelConfig"]
+        [::core::mem::size_of::<SherpaOnnxOfflineTtsPocketModelConfig>() - 64usize];
+    ["Alignment of SherpaOnnxOfflineTtsPocketModelConfig"]
+        [::core::mem::align_of::<SherpaOnnxOfflineTtsPocketModelConfig>() - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsPocketModelConfig::lm_flow"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsPocketModelConfig, lm_flow) - 0usize];
+    ["Offset of field: SherpaOnnxOfflineTtsPocketModelConfig::lm_main"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsPocketModelConfig, lm_main) - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsPocketModelConfig::encoder"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsPocketModelConfig, encoder) - 16usize];
+    ["Offset of field: SherpaOnnxOfflineTtsPocketModelConfig::decoder"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsPocketModelConfig, decoder) - 24usize];
+    ["Offset of field: SherpaOnnxOfflineTtsPocketModelConfig::text_conditioner"][::core::mem::offset_of!(
+        SherpaOnnxOfflineTtsPocketModelConfig,
+        text_conditioner
+    ) - 32usize];
+    ["Offset of field: SherpaOnnxOfflineTtsPocketModelConfig::vocab_json"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsPocketModelConfig, vocab_json) - 40usize];
+    ["Offset of field: SherpaOnnxOfflineTtsPocketModelConfig::token_scores_json"][::core::mem::offset_of!(
+        SherpaOnnxOfflineTtsPocketModelConfig,
+        token_scores_json
+    ) - 48usize];
+    ["Offset of field: SherpaOnnxOfflineTtsPocketModelConfig::voice_embedding_cache_capacity"][::core::mem::offset_of!(
+        SherpaOnnxOfflineTtsPocketModelConfig,
+        voice_embedding_cache_capacity
+    )
+        - 56usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxOfflineTtsSupertonicModelConfig {
+    pub duration_predictor: *const ::core::ffi::c_char,
+    pub text_encoder: *const ::core::ffi::c_char,
+    pub vector_estimator: *const ::core::ffi::c_char,
+    pub vocoder: *const ::core::ffi::c_char,
+    pub tts_json: *const ::core::ffi::c_char,
+    pub unicode_indexer: *const ::core::ffi::c_char,
+    pub voice_style: *const ::core::ffi::c_char,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SherpaOnnxOfflineTtsSupertonicModelConfig"]
+        [::core::mem::size_of::<SherpaOnnxOfflineTtsSupertonicModelConfig>() - 56usize];
+    ["Alignment of SherpaOnnxOfflineTtsSupertonicModelConfig"]
+        [::core::mem::align_of::<SherpaOnnxOfflineTtsSupertonicModelConfig>() - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsSupertonicModelConfig::duration_predictor"][::core::mem::offset_of!(
+        SherpaOnnxOfflineTtsSupertonicModelConfig,
+        duration_predictor
+    ) - 0usize];
+    ["Offset of field: SherpaOnnxOfflineTtsSupertonicModelConfig::text_encoder"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsSupertonicModelConfig, text_encoder) - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsSupertonicModelConfig::vector_estimator"][::core::mem::offset_of!(
+        SherpaOnnxOfflineTtsSupertonicModelConfig,
+        vector_estimator
+    ) - 16usize];
+    ["Offset of field: SherpaOnnxOfflineTtsSupertonicModelConfig::vocoder"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsSupertonicModelConfig, vocoder) - 24usize];
+    ["Offset of field: SherpaOnnxOfflineTtsSupertonicModelConfig::tts_json"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsSupertonicModelConfig, tts_json) - 32usize];
+    ["Offset of field: SherpaOnnxOfflineTtsSupertonicModelConfig::unicode_indexer"][::core::mem::offset_of!(
+        SherpaOnnxOfflineTtsSupertonicModelConfig,
+        unicode_indexer
+    ) - 40usize];
+    ["Offset of field: SherpaOnnxOfflineTtsSupertonicModelConfig::voice_style"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsSupertonicModelConfig, voice_style) - 48usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxOfflineTtsModelConfig {
+    pub vits: SherpaOnnxOfflineTtsVitsModelConfig,
+    pub num_threads: i32,
+    pub debug: i32,
+    pub provider: *const ::core::ffi::c_char,
+    pub matcha: SherpaOnnxOfflineTtsMatchaModelConfig,
+    pub kokoro: SherpaOnnxOfflineTtsKokoroModelConfig,
+    pub kitten: SherpaOnnxOfflineTtsKittenModelConfig,
+    pub zipvoice: SherpaOnnxOfflineTtsZipvoiceModelConfig,
+    pub pocket: SherpaOnnxOfflineTtsPocketModelConfig,
+    pub supertonic: SherpaOnnxOfflineTtsSupertonicModelConfig,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SherpaOnnxOfflineTtsModelConfig"]
+        [::core::mem::size_of::<SherpaOnnxOfflineTtsModelConfig>() - 424usize];
+    ["Alignment of SherpaOnnxOfflineTtsModelConfig"]
+        [::core::mem::align_of::<SherpaOnnxOfflineTtsModelConfig>() - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsModelConfig::vits"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsModelConfig, vits) - 0usize];
+    ["Offset of field: SherpaOnnxOfflineTtsModelConfig::num_threads"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsModelConfig, num_threads) - 56usize];
+    ["Offset of field: SherpaOnnxOfflineTtsModelConfig::debug"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsModelConfig, debug) - 60usize];
+    ["Offset of field: SherpaOnnxOfflineTtsModelConfig::provider"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsModelConfig, provider) - 64usize];
+    ["Offset of field: SherpaOnnxOfflineTtsModelConfig::matcha"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsModelConfig, matcha) - 72usize];
+    ["Offset of field: SherpaOnnxOfflineTtsModelConfig::kokoro"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsModelConfig, kokoro) - 128usize];
+    ["Offset of field: SherpaOnnxOfflineTtsModelConfig::kitten"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsModelConfig, kitten) - 192usize];
+    ["Offset of field: SherpaOnnxOfflineTtsModelConfig::zipvoice"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsModelConfig, zipvoice) - 240usize];
+    ["Offset of field: SherpaOnnxOfflineTtsModelConfig::pocket"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsModelConfig, pocket) - 304usize];
+    ["Offset of field: SherpaOnnxOfflineTtsModelConfig::supertonic"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsModelConfig, supertonic) - 368usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxOfflineTtsConfig {
+    pub model: SherpaOnnxOfflineTtsModelConfig,
+    pub rule_fsts: *const ::core::ffi::c_char,
+    pub max_num_sentences: i32,
+    pub rule_fars: *const ::core::ffi::c_char,
+    pub silence_scale: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SherpaOnnxOfflineTtsConfig"]
+        [::core::mem::size_of::<SherpaOnnxOfflineTtsConfig>() - 456usize];
+    ["Alignment of SherpaOnnxOfflineTtsConfig"]
+        [::core::mem::align_of::<SherpaOnnxOfflineTtsConfig>() - 8usize];
+    ["Offset of field: SherpaOnnxOfflineTtsConfig::model"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsConfig, model) - 0usize];
+    ["Offset of field: SherpaOnnxOfflineTtsConfig::rule_fsts"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsConfig, rule_fsts) - 424usize];
+    ["Offset of field: SherpaOnnxOfflineTtsConfig::max_num_sentences"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsConfig, max_num_sentences) - 432usize];
+    ["Offset of field: SherpaOnnxOfflineTtsConfig::rule_fars"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsConfig, rule_fars) - 440usize];
+    ["Offset of field: SherpaOnnxOfflineTtsConfig::silence_scale"]
+        [::core::mem::offset_of!(SherpaOnnxOfflineTtsConfig, silence_scale) - 448usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxGeneratedAudio {
+    pub samples: *const f32,
+    pub n: i32,
+    pub sample_rate: i32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SherpaOnnxGeneratedAudio"]
+        [::core::mem::size_of::<SherpaOnnxGeneratedAudio>() - 16usize];
+    ["Alignment of SherpaOnnxGeneratedAudio"]
+        [::core::mem::align_of::<SherpaOnnxGeneratedAudio>() - 8usize];
+    ["Offset of field: SherpaOnnxGeneratedAudio::samples"]
+        [::core::mem::offset_of!(SherpaOnnxGeneratedAudio, samples) - 0usize];
+    ["Offset of field: SherpaOnnxGeneratedAudio::n"]
+        [::core::mem::offset_of!(SherpaOnnxGeneratedAudio, n) - 8usize];
+    ["Offset of field: SherpaOnnxGeneratedAudio::sample_rate"]
+        [::core::mem::offset_of!(SherpaOnnxGeneratedAudio, sample_rate) - 12usize];
+};
+#[repr(C)]
+#[derive(Debug)]
+pub struct SherpaOnnxOfflineTts {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxGenerationConfig {
+    pub silence_scale: f32,
+    pub speed: f32,
+    pub sid: i32,
+    pub reference_audio: *const f32,
+    pub reference_audio_len: i32,
+    pub reference_sample_rate: i32,
+    pub reference_text: *const ::core::ffi::c_char,
+    pub num_steps: i32,
+    pub extra: *const ::core::ffi::c_char,
+    pub phoneme_codepoints: *const i32,
+    pub phoneme_codepoints_lens: *const i32,
+    pub phoneme_codepoints_num_sentences: i32,
+    pub tokens: *const *const ::core::ffi::c_char,
+    pub tokens_lens: *const i32,
+    pub tokens_num_sentences: i32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SherpaOnnxGenerationConfig"]
+        [::core::mem::size_of::<SherpaOnnxGenerationConfig>() - 104usize];
+    ["Alignment of SherpaOnnxGenerationConfig"]
+        [::core::mem::align_of::<SherpaOnnxGenerationConfig>() - 8usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::silence_scale"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, silence_scale) - 0usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::speed"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, speed) - 4usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::sid"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, sid) - 8usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::reference_audio"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, reference_audio) - 16usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::reference_audio_len"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, reference_audio_len) - 24usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::reference_sample_rate"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, reference_sample_rate) - 28usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::reference_text"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, reference_text) - 32usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::num_steps"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, num_steps) - 40usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::extra"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, extra) - 48usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::phoneme_codepoints"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, phoneme_codepoints) - 56usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::phoneme_codepoints_lens"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, phoneme_codepoints_lens) - 64usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::phoneme_codepoints_num_sentences"][::core::mem::offset_of!(
+        SherpaOnnxGenerationConfig,
+        phoneme_codepoints_num_sentences
+    ) - 72usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::tokens"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, tokens) - 80usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::tokens_lens"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, tokens_lens) - 88usize];
+    ["Offset of field: SherpaOnnxGenerationConfig::tokens_num_sentences"]
+        [::core::mem::offset_of!(SherpaOnnxGenerationConfig, tokens_num_sentences) - 96usize];
 };

@@ -11,7 +11,9 @@ say, and which actions to run. Typed input from a chat takes the same steps
 without the audio. What stays in each frontend is what each OS does its own
 way: the microphone and its source, the overlay and all UI, speech output,
 running action envelopes (cards, alerts, intents), the conversation log,
-settings storage, model downloads, and user-facing strings.
+settings storage, model downloads, and user-facing strings. A frontend
+without a platform voice (the desktop) speaks with the engine's Piper voices
+(`ari_voice::tts`), and plays what they make itself.
 
 A frontend implements two callback interfaces in `ari-ffi`: `FfiVoiceHost`
 (model files, wakes, locale, the cloud service, logs) and `FfiSessionHost` (the
@@ -371,6 +373,7 @@ before it could cancel.
 | STT (sherpa-onnx's C API, cloud) | `ari-engine/crates/ari-voice/src/stt.rs`, `sherpa/`, `endpoint.rs` |
 | Android's system speech service | `ari-android/.../stt/SpeechRecognizer.kt` |
 | Cloud STT | `ari-engine/crates/ari-voice/src/cloud_stt.rs` |
+| Piper voices for frontends without a platform voice (espeak-ng phonemes, sherpa-onnx's VITS) | `ari-engine/crates/ari-voice/src/tts.rs`, `tts_voices.rs`, `espeak.rs`, `sherpa/` |
 | Wake phrase matching and name checks | `ari-engine/crates/ari-voice/src/wake_phrase.rs` |
 | Wake word models, sensitivity ladders, tuning fit | `ari-engine/crates/ari-voice/src/wake_model.rs`, `ladder.rs` |
 | Input normalisation | `ari-engine/crates/ari-core/src/lib.rs` |

@@ -12,6 +12,7 @@
 pub mod cloud_stt;
 pub mod detector;
 pub mod endpoint;
+pub mod espeak;
 pub mod false_wake;
 pub mod ladder;
 pub mod native;
@@ -22,6 +23,8 @@ pub mod sherpa;
 pub mod speech_check;
 pub mod stt;
 pub mod stt_models;
+pub mod tts;
+pub mod tts_voices;
 pub mod wake_log;
 pub mod wake_model;
 pub mod wake_phrase;
