@@ -187,11 +187,13 @@ pub trait AnswerSink: Send + Sync {
 pub trait TurnEngine: Send + Sync {
     /// One turn. `alternative` is a second transcript the engine may act on
     /// instead (see `Engine::set_alternative_transcript`); the bool says
-    /// whether it did. Blocking.
+    /// whether it did. `spoken`: the answer will be said aloud, rather than
+    /// only shown. Blocking.
     fn respond(
         &self,
         input: &str,
         alternative: Option<&str>,
+        spoken: bool,
         answer: Option<Arc<dyn AnswerSink>>,
     ) -> (EngineReply, bool);
 

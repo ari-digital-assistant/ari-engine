@@ -98,7 +98,7 @@ metadata:
         default_model: gpt-4o-mini
         system_prompt: >
           You are Ari, a helpful voice assistant.
-          Answer the user's question in one short sentence.
+          Answer the user's question.
         response_path: "choices[0].message.content"
       config:
         - key: api_key
@@ -146,7 +146,7 @@ metadata:
         api_version_header: anthropic-version
         system_prompt: >
           You are Ari, a helpful voice assistant.
-          Answer the user's question in one short sentence.
+          Answer the user's question.
         request_format: anthropic
         response_path: "content[0].text"
       config:
@@ -191,7 +191,7 @@ metadata:
         default_model: llama3
         system_prompt: >
           You are Ari, a helpful voice assistant.
-          Answer the user's question in one short sentence.
+          Answer the user's question.
         response_path: "choices[0].message.content"
       config:
         - key: endpoint
@@ -233,7 +233,7 @@ Ari at the server URL.
 | `auth_config_key` | string | if auth != `none` | — | Config key that holds the API key/token. |
 | `model_config_key` | string | no | — | Config key whose value overrides the model. |
 | `default_model` | string | yes | — | Model identifier sent in the request body. |
-| `system_prompt` | string | yes | — | System message prepended to the conversation. |
+| `system_prompt` | string | yes | — | System message prepended to the conversation. Leave out how long an answer should be: the engine adds whether it will be spoken (one short sentence) or read on screen (longer where needed, with Markdown). |
 | `request_format` | `openai` / `anthropic` | no | `openai` | Request body shape. |
 | `response_path` | string | yes | — | JSONPath-like expression to extract the response text. |
 | `api_version` | string | no | — | Version string for APIs that require it (e.g. Anthropic). |

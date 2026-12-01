@@ -96,7 +96,13 @@ struct Engine {
 }
 
 impl TurnEngine for Engine {
-    fn respond(&self, input: &str, alternative: Option<&str>, _answer: Option<Arc<dyn AnswerSink>>) -> (EngineReply, bool) {
+    fn respond(
+        &self,
+        input: &str,
+        alternative: Option<&str>,
+        _spoken: bool,
+        _answer: Option<Arc<dyn AnswerSink>>,
+    ) -> (EngineReply, bool) {
         self.inputs.lock().unwrap().push((input.into(), alternative.map(str::to_string)));
         (EngineReply::Text { body: "It's 9:41.".into(), markdown: None, flags: ReplyFlags::default() }, false)
     }

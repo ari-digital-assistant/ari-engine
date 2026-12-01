@@ -210,6 +210,26 @@ pub enum WebSearch {
     Required,
 }
 
+/// Who takes in an assistant's reply. The engine reads the reply to a
+/// routing prompt or a skill's consult. A person hears an answer or reads it
+/// on screen, and the assistant is told which so it shapes the answer to
+/// fit: a spoken one is a sentence, a read one can be longer and formatted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    Engine,
+    Listener,
+    Reader,
+}
+
+/// Added to the instructions of an answer that will be spoken.
+pub const SPOKEN_ANSWER_INSTRUCTION: &str = "Your reply will be spoken aloud, not shown: \
+answer in one short sentence of plain words, with no lists, Markdown or links.";
+
+/// Added to the instructions of an answer that will be read on screen.
+pub const READ_ANSWER_INSTRUCTION: &str = "Your reply will be read on screen, not spoken: \
+keep it short, but take more than a sentence when the question needs it, and use Markdown \
+lists and bold text where they help.";
+
 /// Added to the instructions of a call that must search. Left to decide,
 /// ChatGPT answered a handed-over "who won the most recent Formula 1 race?"
 /// from memory, with a race from weeks before.
@@ -218,8 +238,8 @@ search the web before you answer, and answer from what you find.";
 
 /// Call an assistant API and return the response text. A skill that declares
 /// a `web_search` block may search the web first, as `web_search` allows;
-/// leave it `Off` for calls that want structured output rather than an
-/// answer.
+/// leave it `Off`, and `audience` [`Audience::Engine`], for calls that want
+/// structured output rather than an answer.
 pub fn call_assistant_api(
     config: &ApiConfig,
     skill_id: &str,
@@ -231,6 +251,7 @@ pub fn call_assistant_api(
     personality: &str,
     catalog: Option<&ModelCatalog>,
     web_search: WebSearch,
+    audience: Audience,
 ) -> Result<String, AssistantApiError> {
     let search = config.web_search.as_ref().filter(|_| web_search != WebSearch::Off);
     let searching_config;
@@ -252,6 +273,7 @@ pub fn call_assistant_api(
         facts,
         personality,
         search.map(|s| (&s.tool, web_search)),
+        audience,
     );
 
     let tls_config = tls::webpki_roots_config();
@@ -443,6 +465,7 @@ fn build_request_body(
     facts: &[String],
     personality: &str,
     search: Option<(&serde_json::Value, WebSearch)>,
+    audience: Audience,
 ) -> String {
     // Two-tier locale handling for cloud assistants:
     //   1. If the skill ships a `system_prompt` translation for this
@@ -469,6 +492,13 @@ fn build_request_body(
         base_prompt.to_string()
     };
     let mut system_prompt = system_prompt;
+    // Before the personality block, which holds the model to "any reply
+    // format you are asked for".
+    match audience {
+        Audience::Engine => {}
+        Audience::Listener => system_prompt = format!("{system_prompt}\n\n{SPOKEN_ANSWER_INSTRUCTION}"),
+        Audience::Reader => system_prompt = format!("{system_prompt}\n\n{READ_ANSWER_INSTRUCTION}"),
+    }
     let must_search = matches!(search, Some((_, WebSearch::Required)));
     if must_search {
         system_prompt = format!("{system_prompt}\n\n{SEARCH_FIRST_INSTRUCTION}");
@@ -834,6 +864,7 @@ mod tests {
             &[],
             "",
             Some((&tool, WebSearch::Allowed)),
+            Audience::Engine,
         );
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
@@ -870,6 +901,7 @@ mod tests {
             &[],
             "",
             Some((&tool, WebSearch::Allowed)),
+            Audience::Engine,
         );
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
@@ -891,7 +923,7 @@ mod tests {
     fn an_anthropic_request_with_search_lists_the_tool() {
         let config = plain_config(RequestFormat::Anthropic);
         let tool = serde_json::json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 3});
-        let body = build_request_body(&config, &resolved_for("claude-x", Vec::new()), "hi", "en", &[], &[], "", Some((&tool, WebSearch::Allowed)));
+        let body = build_request_body(&config, &resolved_for("claude-x", Vec::new()), "hi", "en", &[], &[], "", Some((&tool, WebSearch::Allowed)), Audience::Engine);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["tools"], serde_json::json!([tool]));
         assert_eq!(parsed["system"], "No live data.");
@@ -910,6 +942,7 @@ mod tests {
             &[],
             "",
             Some((&tool, WebSearch::Required)),
+            Audience::Engine,
         );
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["instructions"], format!("No live data.\n\n{SEARCH_FIRST_INSTRUCTION}"));
@@ -933,6 +966,7 @@ mod tests {
                 &[],
                 "",
                 Some((&tool, WebSearch::Required)),
+                Audience::Engine,
             );
             let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
             assert_eq!(
@@ -948,7 +982,7 @@ mod tests {
     #[test]
     fn a_request_without_search_lists_no_tools() {
         let config = plain_config(RequestFormat::Anthropic);
-        let body = build_request_body(&config, &resolved_for("claude-x", Vec::new()), "hi", "en", &[], &[], "", None);
+        let body = build_request_body(&config, &resolved_for("claude-x", Vec::new()), "hi", "en", &[], &[], "", None, Audience::Engine);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert!(parsed.get("tools").is_none());
     }
@@ -1042,7 +1076,7 @@ mod tests {
             api_key: Some("sk-test".into()),
             omit_params: Vec::new(),
         };
-        let body = build_request_body(&config, &resolved, "What is 2+2?", "en", &[], &[], "", None);
+        let body = build_request_body(&config, &resolved, "What is 2+2?", "en", &[], &[], "", None, Audience::Engine);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["model"], "gpt-4o-mini");
         assert_eq!(parsed["max_completion_tokens"], 256);
@@ -1087,12 +1121,30 @@ mod tests {
             omit_params: Vec::new(),
         };
         let facts = vec!["i am vegetarian".to_string()];
-        let body = build_request_body(&config, &resolved, "what should i cook", "en", &[], &facts, "", None);
+        let body = build_request_body(&config, &resolved, "what should i cook", "en", &[], &facts, "", None, Audience::Engine);
         assert!(body.contains("Things you know about the user:\\n- i am vegetarian"));
 
-        let body = build_request_body(&config, &resolved, "what should i cook", "en", &[], &facts, "Talk like a chef.", None);
+        let body = build_request_body(&config, &resolved, "what should i cook", "en", &[], &facts, "Talk like a chef.", None, Audience::Engine);
         let personality = body.find("Talk like a chef.").expect("personality missing from the system prompt");
         assert!(personality < body.find("Things you know about the user").unwrap());
+    }
+
+    #[test]
+    fn an_answer_is_told_whether_it_will_be_heard_or_read() {
+        let config = plain_config(RequestFormat::Openai);
+        let system = |audience: Audience, personality: &str| {
+            let resolved = resolved_for("m", Vec::new());
+            let body = build_request_body(&config, &resolved, "why is the sky blue?", "en", &[], &[], personality, None, audience);
+            let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+            parsed["messages"][0]["content"].as_str().unwrap().to_string()
+        };
+        assert_eq!(system(Audience::Engine, ""), "No live data.");
+        assert_eq!(system(Audience::Listener, ""), format!("No live data.\n\n{SPOKEN_ANSWER_INSTRUCTION}"));
+        assert_eq!(system(Audience::Reader, ""), format!("No live data.\n\n{READ_ANSWER_INSTRUCTION}"));
+        // Ahead of the personality, which holds the model to the format it
+        // was asked for.
+        let read = system(Audience::Reader, "Talk like a pirate.");
+        assert!(read.find(READ_ANSWER_INSTRUCTION).unwrap() < read.find("Talk like a pirate.").unwrap());
     }
 
     #[test]
@@ -1125,7 +1177,7 @@ mod tests {
             api_key: Some("sk-test".into()),
             omit_params: Vec::new(),
         };
-        let body = build_request_body(&config, &resolved, "hi", "en", &[], &[], "", None);
+        let body = build_request_body(&config, &resolved, "hi", "en", &[], &[], "", None, Audience::Engine);
         assert!(!body.contains("Things you know about the user"));
     }
 
@@ -1164,7 +1216,7 @@ mod tests {
             api_key: Some("sk-test".into()),
             omit_params: Vec::new(),
         };
-        let body = build_request_body(&config, &resolved, "che ora è?", "it", &[], &[], "", None);
+        let body = build_request_body(&config, &resolved, "che ora è?", "it", &[], &[], "", None, Audience::Engine);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             parsed["messages"][0]["content"],
@@ -1209,7 +1261,7 @@ mod tests {
             api_key: Some("sk-test".into()),
             omit_params: Vec::new(),
         };
-        let body = build_request_body(&config, &resolved, "ciao", "it", &[], &[], "", None);
+        let body = build_request_body(&config, &resolved, "ciao", "it", &[], &[], "", None, Audience::Engine);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["messages"][0]["content"], "Sei Ari.");
     }
@@ -1244,7 +1296,7 @@ mod tests {
             api_key: Some("sk-test".into()),
             omit_params: Vec::new(),
         };
-        let body = build_request_body(&config, &resolved, "what time?", "en", &[], &[], "", None);
+        let body = build_request_body(&config, &resolved, "what time?", "en", &[], &[], "", None, Audience::Engine);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["messages"][0]["content"], "You are Ari.");
     }
@@ -1279,7 +1331,7 @@ mod tests {
             api_key: Some("sk-ant-test".into()),
             omit_params: Vec::new(),
         };
-        let body = build_request_body(&config, &resolved, "Hello", "en", &[], &[], "", None);
+        let body = build_request_body(&config, &resolved, "Hello", "en", &[], &[], "", None, Audience::Engine);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["model"], "claude-sonnet-4-6");
         assert_eq!(parsed["system"], "You are Ari.");
@@ -1321,7 +1373,7 @@ mod tests {
             ("user".to_string(), "what is the capital of uae?".to_string()),
             ("assistant".to_string(), "Abu Dhabi.".to_string()),
         ];
-        let body = build_request_body(&config, &resolved, "what is the population?", "en", &history, &[], "", None);
+        let body = build_request_body(&config, &resolved, "what is the population?", "en", &history, &[], "", None, Audience::Engine);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         let msgs = v["messages"].as_array().unwrap();
         assert_eq!(msgs.len(), 4); // system + 2 history + current user
@@ -1365,7 +1417,7 @@ mod tests {
             api_key: Some("sk-test".into()),
             omit_params: Vec::new(),
         };
-        let body = build_request_body(&config, &resolved, "hello", "en", &[], &[], "", None);
+        let body = build_request_body(&config, &resolved, "hello", "en", &[], &[], "", None, Audience::Engine);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         let msgs = v["messages"].as_array().unwrap();
         assert_eq!(msgs.len(), 2); // system + user only
@@ -1528,7 +1580,7 @@ mod tests {
         let catalog_bytes = std::fs::read(skill_dir.join("../../models.json")).unwrap();
         let catalog = ModelCatalog::from_json_bytes(&catalog_bytes).unwrap();
 
-        match call_assistant_api(api, &entry.id, &store, question, "en", &[], &[], "", Some(&catalog), web_search) {
+        match call_assistant_api(api, &entry.id, &store, question, "en", &[], &[], "", Some(&catalog), web_search, Audience::Listener) {
             Ok(text) => Some(text),
             Err(e) => panic!("API call failed: {e}"),
         }
@@ -1598,7 +1650,7 @@ mod tests {
             ("user".to_string(), "what is the capital of uae?".to_string()),
             ("assistant".to_string(), "Abu Dhabi.".to_string()),
         ];
-        let body = build_request_body(&config, &resolved, "what is the population?", "en", &history, &[], "", None);
+        let body = build_request_body(&config, &resolved, "what is the population?", "en", &history, &[], "", None, Audience::Engine);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         let msgs = v["messages"].as_array().unwrap();
         assert_eq!(msgs.len(), 3); // 2 history + current user
@@ -1726,7 +1778,7 @@ mod tests {
         store.set("test.id", "tier", "fast");
         let resolved = resolve_config(&config, "test.id", &store, Some(&catalog)).unwrap();
 
-        let body = build_request_body(&config, &resolved, "hello", "en", &[], &[], "", None);
+        let body = build_request_body(&config, &resolved, "hello", "en", &[], &[], "", None, Audience::Engine);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["model"], "gpt-5.6-luna");
         assert_eq!(parsed["max_completion_tokens"], 256);
@@ -1741,7 +1793,7 @@ mod tests {
         store.set("test.id", "tier", "balanced");
         let resolved = resolve_config(&config, "test.id", &store, Some(&catalog)).unwrap();
 
-        let body = build_request_body(&config, &resolved, "hello", "en", &[], &[], "", None);
+        let body = build_request_body(&config, &resolved, "hello", "en", &[], &[], "", None, Audience::Engine);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["model"], "gpt-5.6-terra");
         assert_eq!(parsed["temperature"], serde_json::json!(0.7f32));
@@ -1755,7 +1807,7 @@ mod tests {
         store.set("test.id", "tier", "smartest");
         let resolved = resolve_config(&config, "test.id", &store, Some(&catalog)).unwrap();
 
-        let body = build_request_body(&config, &resolved, "hello", "en", &[], &[], "", None);
+        let body = build_request_body(&config, &resolved, "hello", "en", &[], &[], "", None, Audience::Engine);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["model"], "claude-opus-5");
         assert_eq!(parsed["max_tokens"], 256);
@@ -1777,7 +1829,7 @@ mod tests {
         assert_eq!(resolved.model, "gpt-4o-mini");
         assert!(resolved.omit_params.is_empty());
 
-        let body = build_request_body(&config, &resolved, "hello", "en", &[], &[], "", None);
+        let body = build_request_body(&config, &resolved, "hello", "en", &[], &[], "", None, Audience::Engine);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["temperature"], serde_json::json!(0.7f32));
     }

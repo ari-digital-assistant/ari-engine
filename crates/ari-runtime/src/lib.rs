@@ -214,11 +214,13 @@ impl Runtime {
 
     /// Answer `input`, with `alternative`, a second transcript of the turn the
     /// engine may act on instead, and an on-device answer going to `answer`
-    /// while it is written. Also says whether the engine used the alternative.
+    /// while it is written. `spoken` says whether the answer will be said
+    /// aloud or only shown. Also says whether the engine used the alternative.
     pub fn reply(
         &self,
         input: &str,
         alternative: Option<&str>,
+        spoken: bool,
         answer: Option<Arc<dyn ari_engine::AnswerSink>>,
     ) -> (Reply, bool) {
         // Refresh the engine's locale on every call so per-locale
@@ -235,6 +237,7 @@ impl Runtime {
         #[cfg(not(feature = "llm"))]
         drop(answer);
         engine.set_alternative_transcript(alternative.map(str::to_string));
+        engine.set_answer_spoken(spoken);
         let (response, skill_id) = engine.process_input_with_skill(input);
         let used_alternative = engine.take_used_alternative();
         #[cfg(feature = "llm")]
@@ -467,9 +470,15 @@ impl ari_engine::AnswerSink for VoiceAnswerSink {
 }
 
 impl TurnEngine for Runtime {
-    fn respond(&self, input: &str, alternative: Option<&str>, answer: Option<Arc<dyn AnswerSink>>) -> (EngineReply, bool) {
+    fn respond(
+        &self,
+        input: &str,
+        alternative: Option<&str>,
+        spoken: bool,
+        answer: Option<Arc<dyn AnswerSink>>,
+    ) -> (EngineReply, bool) {
         let answer = answer.map(|a| Arc::new(VoiceAnswerSink(a)) as Arc<dyn ari_engine::AnswerSink>);
-        let (reply, used_alternative) = self.reply(input, alternative, answer);
+        let (reply, used_alternative) = self.reply(input, alternative, spoken, answer);
         (reply.into(), used_alternative)
     }
 
@@ -554,7 +563,7 @@ mod tests {
         {
             let runtime = Arc::clone(&runtime);
             std::thread::spawn(move || {
-                let _ = tx.send(runtime.reply("hello", None, None));
+                let _ = tx.send(runtime.reply("hello", None, true, None));
             });
         }
         let answered = rx.recv_timeout(Duration::from_secs(5));
@@ -597,32 +606,32 @@ mod tests {
         );
 
         // Built-ins must survive the reload: the calculator still answers.
-        assert_eq!(text(runtime.reply("2 + 2", None, None)), "4", "calculator built-in lost after reload");
+        assert_eq!(text(runtime.reply("2 + 2", None, true, None)), "4", "calculator built-in lost after reload");
 
         std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]
     fn a_greeting_is_answered() {
-        let body = text(runtime().reply("hello", None, None));
+        let body = text(runtime().reply("hello", None, true, None));
         assert!(!body.is_empty());
         assert_ne!(body, FALLBACK_RESPONSE);
     }
 
     #[test]
     fn the_time_is_answered() {
-        let body = text(runtime().reply("what time is it", None, None));
+        let body = text(runtime().reply("what time is it", None, true, None));
         assert!(body.starts_with("It's "), "response was: {body}");
     }
 
     #[test]
     fn a_calculation_is_answered() {
-        assert_eq!(text(runtime().reply("calculate 5 + 3", None, None)), "8");
+        assert_eq!(text(runtime().reply("calculate 5 + 3", None, true, None)), "8");
     }
 
     #[test]
     fn open_is_an_action_from_the_open_skill() {
-        match runtime().reply("open spotify", None, None).0 {
+        match runtime().reply("open spotify", None, true, None).0 {
             Reply::Action { json, skill_id, .. } => {
                 let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
                 assert_eq!(parsed["v"], 1);
@@ -636,14 +645,14 @@ mod tests {
     #[test]
     fn gibberish_is_not_understood() {
         assert_eq!(
-            runtime().reply("asdfghjkl", None, None),
+            runtime().reply("asdfghjkl", None, true, None),
             (Reply::NotUnderstood { body: "Sorry, I didn't understand that.".into() }, false)
         );
     }
 
     #[test]
     fn the_session_gets_the_reply_through_turn_engine() {
-        let (reply, used_alternative) = TurnEngine::respond(&runtime(), "calculate 5 + 3", None, None);
+        let (reply, used_alternative) = TurnEngine::respond(&runtime(), "calculate 5 + 3", None, true, None);
         assert_eq!(reply, EngineReply::Text { body: "8".into(), markdown: None, flags: ReplyFlags::default() });
         assert!(!used_alternative);
     }

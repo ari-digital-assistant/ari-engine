@@ -288,10 +288,10 @@ fn engine_worker(
     thread_started(&pipeline);
     for (call, tag) in rx {
         match call {
-            EngineCall::Respond { input, alternative, stream } => {
+            EngineCall::Respond { input, alternative, spoken, stream } => {
                 let engine = slot.wait();
                 let sink = stream.then(|| Arc::new(PostingSink { tx: tx.clone(), tag }) as Arc<dyn AnswerSink>);
-                let result = match catch_unwind(AssertUnwindSafe(|| engine.respond(&input, alternative.as_deref(), sink))) {
+                let result = match catch_unwind(AssertUnwindSafe(|| engine.respond(&input, alternative.as_deref(), spoken, sink))) {
                     Ok((reply, used_alternative)) => {
                         host.engine_turn_finished();
                         Finished::Responded(reply, used_alternative)

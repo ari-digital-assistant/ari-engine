@@ -2,7 +2,7 @@ use ari_core::{
     normalize_input, AppEntry, Response, Skill, SkillContext,
     Specificity,
 };
-use ari_skill_loader::assistant::{AssistantApiError, ConfigStore, WebSearch};
+use ari_skill_loader::assistant::{AssistantApiError, Audience, ConfigStore, WebSearch};
 use ari_skill_loader::manifest::ApiConfig;
 use ari_skill_loader::wasm::{LogLevel, LogSink};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -736,6 +736,9 @@ pub struct Engine {
     // by that one call; and whether the call acted on it.
     alternative_transcript: Mutex<Option<String>>,
     used_alternative: AtomicBool,
+    // Whether the next turn's answer will be said aloud or only shown, set by
+    // the host before it. A cloud assistant is told which.
+    answer_spoken: AtomicBool,
     // Behaviour B/C master switch, owned by the frontend (set via
     // set_conversation_memory_enabled). When false the engine keeps NO
     // conversation buffer and refuses "let's talk" entry.
@@ -786,6 +789,7 @@ impl Engine {
             answer_markdown: Mutex::new(None),
             alternative_transcript: Mutex::new(None),
             used_alternative: AtomicBool::new(false),
+            answer_spoken: AtomicBool::new(true),
             conversation_memory_enabled: AtomicBool::new(true),
             remembered_facts: Mutex::new(Vec::new()),
             facts_changed: AtomicBool::new(false),
@@ -997,7 +1001,8 @@ impl Engine {
         personality: &str,
         web_search: WebSearch,
     ) -> Response {
-        let outcome = dispatch_named_assistant(binding, prompt, &self.ctx.locale, history, facts, personality, self.model_catalog.as_deref(), web_search, |level, msg| {
+        let audience = self.answer_audience();
+        let outcome = dispatch_named_assistant(binding, prompt, &self.ctx.locale, history, facts, personality, self.model_catalog.as_deref(), web_search, audience, |level, msg| {
             self.log(level, msg)
         });
         match outcome {
@@ -1112,6 +1117,18 @@ impl Engine {
     pub fn set_alternative_transcript(&self, alternative: Option<String>) {
         *self.alternative_transcript.lock().expect("alternative_transcript poisoned") = alternative;
         self.used_alternative.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the answers to the turns from here on will be said aloud
+    /// (the default) or only shown on screen, where a cloud assistant can
+    /// answer at more length and with formatting.
+    pub fn set_answer_spoken(&self, spoken: bool) {
+        self.answer_spoken.store(spoken, Ordering::SeqCst);
+    }
+
+    /// Who an assistant's answer to this turn is for.
+    fn answer_audience(&self) -> Audience {
+        if self.answer_spoken.load(Ordering::SeqCst) { Audience::Listener } else { Audience::Reader }
     }
 
     /// Whether the last turn acted on the alternative transcript, read and cleared.
@@ -2210,6 +2227,7 @@ impl Engine {
                     &personality,
                     self.model_catalog.as_deref(),
                     WebSearch::Allowed,
+                    self.answer_audience(),
                 ) {
                     Ok(text) if !text.is_empty() => {
                         let clean = self.plain_answer(&text);
@@ -2260,7 +2278,7 @@ impl Engine {
         skill_catalog: &[(String, String, String)],
     ) -> Result<Option<String>, AssistantCallError> {
         let prompt = build_assistant_routing_prompt(input, skill_catalog, &self.ctx.locale);
-        let response = match self.call_active_assistant(&prompt, &[], &[], "", WebSearch::Off) {
+        let response = match self.call_active_assistant(&prompt, &[], &[], "", WebSearch::Off, Audience::Engine) {
             Ok(response) => response,
             Err(e @ AssistantCallError::Terminal(_)) => return Err(e),
             Err(AssistantCallError::Transient(_)) => return Ok(None),
@@ -2292,6 +2310,7 @@ impl Engine {
         facts: &[String],
         personality: &str,
         web_search: WebSearch,
+        audience: Audience,
     ) -> Result<String, AssistantCallError> {
         let fail = |reason: String| -> Result<String, AssistantCallError> {
             self.log(LogLevel::Warn, &format!("assistant: {reason}"));
@@ -2317,6 +2336,7 @@ impl Engine {
                 personality,
                 self.model_catalog.as_deref(),
                 web_search,
+                audience,
             ) {
                 Ok(text) => text,
                 Err(AssistantApiError::MissingConfig { ref key }) => {
@@ -2377,7 +2397,7 @@ impl Engine {
     ) -> Result<RouteOrAnswer, AssistantCallError> {
         let catalog = self.router_catalog();
         let prompt = build_combined_route_or_answer_prompt(input, &catalog);
-        let response = self.call_active_assistant(&prompt, history, facts, personality, WebSearch::Allowed)?;
+        let response = self.call_active_assistant(&prompt, history, facts, personality, WebSearch::Allowed, self.answer_audience())?;
         Ok(parse_combined_response(&response, &catalog))
     }
 
@@ -2756,6 +2776,7 @@ fn dispatch_named_assistant<F: Fn(LogLevel, &str)>(
     personality: &str,
     catalog: Option<&ari_skill_loader::ModelCatalog>,
     web_search: WebSearch,
+    audience: Audience,
     log: F,
 ) -> NamedAssistantOutcome {
     let display = assistant_display_name(&binding.skill_id);
@@ -2770,6 +2791,7 @@ fn dispatch_named_assistant<F: Fn(LogLevel, &str)>(
         personality,
         catalog,
         web_search,
+        audience,
     ) {
         Ok(text) if !text.is_empty() => NamedAssistantOutcome::Answer(text),
         Ok(_) => {
@@ -3176,6 +3198,7 @@ fn call_assistant_for_consult(
                 "",
                 catalog,
                 WebSearch::Off,
+                Audience::Engine,
             )
             .map_err(|e| e.to_string())?;
             if text.trim().is_empty() {
@@ -3244,6 +3267,7 @@ fn call_assistant_for_consult(
                 "",
                 catalog,
                 WebSearch::Off,
+                Audience::Engine,
             )
             .map_err(|e| e.to_string())?;
             if text.trim().is_empty() {
@@ -3971,6 +3995,26 @@ mod tests {
     }
 
     #[test]
+    fn a_cloud_assistant_is_told_whether_its_answer_is_heard_or_read() {
+        use ari_skill_loader::assistant::{READ_ANSWER_INSTRUCTION, SPOKEN_ANSWER_INSTRUCTION};
+
+        let stub = StubAssistant::start(vec!["Lando Norris.", "Lando Norris won it.", "Norris."]);
+        let engine = engine_with_named_assistant(&stub);
+
+        engine.process_input_traced("ask chatgpt who won in São Paulo?");
+        engine.set_answer_spoken(false);
+        engine.process_input_traced("ask chatgpt who won in São Paulo?");
+        engine.process_input_traced("who won in São Paulo?");
+
+        let system = |nth| stub.messages(nth)[0].1.clone();
+        assert_eq!(system(0), format!("You are Ari.\n\n{SPOKEN_ANSWER_INSTRUCTION}"));
+        for nth in [1, 2] {
+            assert!(system(nth).starts_with(&format!("You are Ari.\n\n{READ_ANSWER_INSTRUCTION}\n\n")), "{}", system(nth));
+            assert!(!system(nth).contains(SPOKEN_ANSWER_INSTRUCTION));
+        }
+    }
+
+    #[test]
     fn named_assistant_answer_extends_the_transcript() {
         let stub = StubAssistant::start(vec!["Rabat.", "About 580,000 people."]);
         let engine = engine_with_named_assistant(&stub);
@@ -4143,7 +4187,7 @@ mod tests {
     #[cfg(feature = "llm")]
     #[test]
     fn a_handoff_must_search_and_asking_by_name_may() {
-        use ari_skill_loader::assistant::SEARCH_FIRST_INSTRUCTION;
+        use ari_skill_loader::assistant::{SEARCH_FIRST_INSTRUCTION, SPOKEN_ANSWER_INSTRUCTION};
         use ari_skill_loader::manifest::WebSearchConfig;
 
         let stub = StubAssistant::start(vec!["Oscar Piastri.", "Leaves fall softly."]);
@@ -4164,7 +4208,10 @@ mod tests {
         engine.process_input_traced("yes");
         engine.process_input_traced("ask claude for a haiku");
 
-        assert_eq!(stub.messages(0)[0].1, format!("You are Ari.\n\n{SEARCH_FIRST_INSTRUCTION}"));
+        assert_eq!(
+            stub.messages(0)[0].1,
+            format!("You are Ari.\n\n{SPOKEN_ANSWER_INSTRUCTION}\n\n{SEARCH_FIRST_INSTRUCTION}")
+        );
         let bodies = stub.bodies.lock().unwrap();
         assert_eq!(bodies[0]["tools"], serde_json::json!([{"type": "web_search"}]));
         assert_eq!(bodies[1]["tools"], serde_json::json!([{"type": "web_search"}]));

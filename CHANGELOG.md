@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A cloud assistant is told whether its answer will be spoken or read on screen. A spoken
+  answer stays one short sentence; a typed turn's answer can run longer and use Markdown.
+  The voice session says which for every turn, and hosts calling the engine directly set
+  it with `Engine::set_answer_spoken` (spoken by default). Routing prompts and skills'
+  consults get neither. The on-device assistant's prompts are unchanged.
 - Speaking with Piper voices, for frontends without a platform voice (the desktop):
   `ari_voice::tts::Speaker` voices text a sentence at a time, `ari_voice::tts_voices`
   lists the voices offered per language (twelve English and two Italian), each with its

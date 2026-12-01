@@ -292,12 +292,13 @@ impl S {
         self.core.finished(&self.io, epoch, result);
     }
 
-    /// The next engine turn, skipping the bookkeeping calls before it.
-    fn respond_call(&self) -> (String, Option<String>, bool, Tag) {
+    /// The next engine turn, skipping the bookkeeping calls before it: its
+    /// input, alternative, whether it's spoken and streamed, and its tag.
+    fn respond_call(&self) -> (String, Option<String>, bool, bool, Tag) {
         loop {
             let (call, epoch) = self.io.engine.lock().unwrap().pop_front().expect("an engine call");
-            if let EngineCall::Respond { input, alternative, stream } = call {
-                return (input, alternative, stream, epoch);
+            if let EngineCall::Respond { input, alternative, spoken, stream } = call {
+                return (input, alternative, spoken, stream, epoch);
             }
         }
     }
@@ -311,7 +312,7 @@ impl S {
         let (job, epoch) = self.job();
         assert!(matches!(job, Job::Intercept { .. }), "{job:?}");
         self.finish(epoch, Finished::Intercepted(Intercepted::No));
-        let (_, _, _, epoch) = self.respond_call();
+        let (_, _, _, _, epoch) = self.respond_call();
         self.finish(epoch, Finished::Responded(reply, false));
     }
 
@@ -376,7 +377,7 @@ fn a_quiet_wake_shows_on_the_partial_that_names_ari_and_answers() {
     let (job, epoch) = s.job();
     assert_eq!(job, Job::Intercept { text: "what time is it".into(), cards: true });
     s.finish(epoch, Finished::Intercepted(Intercepted::No));
-    assert_eq!(s.respond_call(), ("what time is it".into(), None, true, epoch));
+    assert_eq!(s.respond_call(), ("what time is it".into(), None, true, true, epoch));
     s.finish(epoch, Finished::Responded(text("It's 9:41."), false));
     let events = s.take();
     assert_eq!(
@@ -636,7 +637,7 @@ fn a_skills_question_rearms_the_mic_once_it_has_been_asked() {
     let (job, epoch) = s.job();
     assert_eq!(job, Job::Intercept { text: "spotify".into(), cards: false });
     s.finish(epoch, Finished::Intercepted(Intercepted::No));
-    let (_, _, _, epoch) = s.respond_call();
+    let (_, _, _, _, epoch) = s.respond_call();
     s.finish(epoch, Finished::Responded(text("Playing."), false));
     s.speech_done(2);
     s.advance(3_000);
@@ -750,7 +751,7 @@ fn a_dismiss_mid_turn_still_keeps_what_was_said() {
     let capture = utterance(&s.take()).expect("the utterance");
     assert_eq!(capture.outcome, UtteranceOutcome::Blank);
     assert_eq!(capture.transcript, "what time is it");
-    let (_, _, _, epoch) = s.respond_call();
+    let (_, _, _, _, epoch) = s.respond_call();
     s.finish(epoch, Finished::Responded(text("It's 9:41."), false));
     assert_eq!(s.take(), []);
 }
@@ -808,9 +809,9 @@ fn the_parallel_transcript_rescues_a_turn_and_is_flashed() {
     });
     let (_, epoch) = s.job();
     s.finish(epoch, Finished::Intercepted(Intercepted::No));
-    assert_eq!(s.respond_call(), ("whats the leather".into(), Some("whats the weather".into()), true, epoch));
+    assert_eq!(s.respond_call(), ("whats the leather".into(), Some("whats the weather".into()), true, true, epoch));
     s.finish(epoch, Finished::Responded(not_understood(), false));
-    assert_eq!(s.respond_call(), ("whats the weather".into(), None, false, epoch));
+    assert_eq!(s.respond_call(), ("whats the weather".into(), None, true, false, epoch));
     s.take();
     s.finish(epoch, Finished::Responded(text("Sunny."), false));
     assert_eq!(s.take(), [listening("whats the weather")]);
@@ -855,7 +856,7 @@ fn the_offline_decode_is_the_last_retry() {
     let (job, epoch) = s.job();
     assert_eq!(job, Job::Redecode(UTTERANCE.to_vec()));
     s.finish(epoch, Finished::Redecoded(Some("whats the weather".into())));
-    assert_eq!(s.respond_call(), ("whats the weather".into(), None, false, epoch));
+    assert_eq!(s.respond_call(), ("whats the weather".into(), None, true, false, epoch));
     s.finish(epoch, Finished::Responded(text("Sunny."), false));
     s.advance(600);
     s.speech_done(1);
@@ -918,7 +919,7 @@ fn an_action_is_run_by_the_frontend_and_its_cards_linger() {
     s.stt(done("set a timer for ten minutes", "set a timer for ten minutes", None));
     let (_, epoch) = s.job();
     s.finish(epoch, Finished::Intercepted(Intercepted::No));
-    let (_, _, _, epoch) = s.respond_call();
+    let (_, _, _, _, epoch) = s.respond_call();
     s.finish(
         epoch,
         Finished::Responded(
@@ -1134,7 +1135,8 @@ fn a_typed_turn_goes_through_the_intercepts_and_the_engine_silently() {
     assert_eq!((job, tag), (Job::Intercept { text: "what time is it".into(), cards: true }, typed(1)));
     s.finish(tag, Finished::Intercepted(Intercepted::No));
     assert_eq!(s.take(), [Ev::TypedThinking(1)]);
-    assert_eq!(s.respond_call(), ("what time is it".into(), None, true, typed(1)));
+    // Read, not heard, so the assistant can say more.
+    assert_eq!(s.respond_call(), ("what time is it".into(), None, false, true, typed(1)));
     s.finish(tag, Finished::Responded(text("It's 9:41."), false));
     // Typed, so nothing is said; the chat already shows the question.
     assert_eq!(s.take(), [finished_with(1, false, Some(("It's 9:41.", None)))]);
@@ -1187,6 +1189,7 @@ fn a_dictated_answer_written_all_at_once_is_read_out_after_it_is_logged() {
     let (_, tag) = s.job();
     s.finish(tag, Finished::Intercepted(Intercepted::No));
     s.take();
+    assert_eq!(s.respond_call(), ("what time is it".into(), None, true, true, typed(1)));
     s.finish(tag, Finished::Responded(text("It's 9:41."), false));
     assert_eq!(
         s.take(),

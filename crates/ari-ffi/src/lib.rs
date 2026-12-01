@@ -1259,7 +1259,7 @@ impl AriEngine {
     /// The body of [`Self::process_input`], with an on-device answer going to
     /// `answer` while it's written, when there is one.
     fn respond(&self, input: String, answer: Option<Arc<dyn AnswerSink>>) -> FfiResponse {
-        self.runtime.reply(&input, None, answer).0.into()
+        self.runtime.reply(&input, None, true, answer).0.into()
     }
 }
 

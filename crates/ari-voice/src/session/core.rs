@@ -108,10 +108,10 @@ pub(crate) enum Job {
 }
 
 /// Engine calls, made in order on one worker. `stream` hands an on-device
-/// answer back while it is written.
+/// answer back while it is written; `spoken` says it will be said aloud.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EngineCall {
-    Respond { input: String, alternative: Option<String>, stream: bool },
+    Respond { input: String, alternative: Option<String>, spoken: bool, stream: bool },
     CancelPendingReply,
     SetConversationActive(bool),
 }
@@ -1043,7 +1043,7 @@ impl Core {
                 // "reminded me to buy milk" found nothing; the parallel
                 // stream's "remind me to buy milk" found the reminders skill.
                 let alternative = turn.parallel.clone().filter(|p| !p.trim().is_empty() && *p != turn.text);
-                let call = EngineCall::Respond { input: turn.text.clone(), alternative, stream: true };
+                let call = EngineCall::Respond { input: turn.text.clone(), alternative, spoken: true, stream: true };
                 io.engine(call, self.tag());
             }
         }
@@ -1076,7 +1076,7 @@ impl Core {
         if let Some(parallel) = parallel.filter(|p| not_understood && !used_alternative && !p.trim().is_empty() && *p != text) {
             io.log(LogLevel::Info, &format!("NotUnderstood for '{text}' — retrying with parallel '{parallel}'"));
             self.turn_mut().stage = Stage::RetryParallel;
-            io.engine(EngineCall::Respond { input: parallel, alternative: None, stream: false }, self.tag());
+            io.engine(EngineCall::Respond { input: parallel, alternative: None, spoken: true, stream: false }, self.tag());
             return;
         }
         self.offline_retry(io);
@@ -1109,7 +1109,7 @@ impl Core {
         {
             io.log(LogLevel::Info, &format!("Offline produced '{offline}' — retrying engine"));
             turn.stage = Stage::RetryOffline;
-            io.engine(EngineCall::Respond { input: offline, alternative: None, stream: false }, self.tag());
+            io.engine(EngineCall::Respond { input: offline, alternative: None, spoken: true, stream: false }, self.tag());
             return;
         }
         self.conclude(io);
@@ -1592,7 +1592,7 @@ impl Core {
                     let at = io.now() + STILL_WORKING_DELAY_MS;
                     self.timers.push(Timer { at, seq: self.next_timer, epoch: self.epoch, kind: TimerKind::StillWorking { turn } });
                 }
-                let call = EngineCall::Respond { input: typed.text.clone(), alternative: None, stream: true };
+                let call = EngineCall::Respond { input: typed.text.clone(), alternative: None, spoken: typed.spoken, stream: true };
                 io.engine(call, Tag::Typed(turn));
             }
             Finished::Intercepted(Intercepted::Alert | Intercepted::CardSilent) => {
