@@ -25,6 +25,7 @@ pub mod stt;
 pub mod stt_models;
 pub mod tts;
 pub mod tts_voices;
+pub mod tuning;
 pub mod wake_log;
 pub mod wake_model;
 pub mod wake_phrase;

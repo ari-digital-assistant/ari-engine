@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `tuned_ladder_cutoff_range` and `FfiWakeDetector::process_reads`, which only the
+  tuner's search in Kotlin used.
 - llama.cpp, and with it GGUF models, the chat-template renderer, the per-ARM CPU builds
   and `on_device_runtime`. LiteRT-LM runs every on-device model; a GGUF path now fails
   to load with a message saying the model needs updating. `on_device_cpu_info` keeps
@@ -17,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The sensitivity tuner's measuring, moved from ari-android's `SensitivityTuner.kt`:
+  `ari_voice::tuning` holds the schedule a session is recorded on, the order of its takes
+  (the wake phrase and a decoy in turn) and `score`, which finds each take's threshold by
+  bisection through a fresh detector per step, the room replayed in front of it.
+  `ari-ffi` exposes `tuning_schedule`, `tuning_take_kinds` and `score_tuning_session`.
+  `WakeWordModel::files` lists the files a model's engine reads.
 - A cloud assistant is told whether its answer will be spoken or read on screen. A spoken
   answer stays one short sentence; a typed turn's answer can run longer and use Markdown.
   The voice session says which for every turn, and hosts calling the engine directly set

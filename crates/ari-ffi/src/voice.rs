@@ -223,24 +223,6 @@ pub fn tuned_ladder_parse(stored: Option<String>) -> Option<FfiTunedLadder> {
     TunedLadder::parse(stored.as_deref()).map(Into::into)
 }
 
-/// The range a tuned cutoff may take.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct FfiCutoffRange {
-    pub min: f32,
-    pub max: f32,
-}
-
-/// [`TunedLadder::MIN_CUTOFF`] and [`TunedLadder::MAX_CUTOFF`], the bounds of
-/// the tuner's search. Interim: the search moves into the engine in step 3 of
-/// the audio-in plan, and this goes with it.
-#[uniffi::export]
-pub fn tuned_ladder_cutoff_range() -> FfiCutoffRange {
-    FfiCutoffRange {
-        min: TunedLadder::MIN_CUTOFF,
-        max: TunedLadder::MAX_CUTOFF,
-    }
-}
-
 /// See [`ladder::LADDER_REVIEW_DELAY_HOURS`].
 #[uniffi::export]
 pub fn ladder_review_delay_hours() -> i64 {
@@ -277,6 +259,16 @@ pub struct FfiTunedSession {
     pub id: i32,
     pub phrase_scores: Vec<f32>,
     pub decoy_scores: Vec<f32>,
+}
+
+impl From<TunedSession> for FfiTunedSession {
+    fn from(s: TunedSession) -> Self {
+        Self {
+            id: s.id,
+            phrase_scores: s.phrase_scores,
+            decoy_scores: s.decoy_scores,
+        }
+    }
 }
 
 impl From<FfiTunedSession> for TunedSession {

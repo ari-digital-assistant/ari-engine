@@ -21,9 +21,10 @@ use ari_voice::session::{
 };
 use ari_voice::stt::{ListenParams, SttError, SttModelSpec};
 use ari_voice::wake_log::{WakeLog, WakeOutcome};
-use ari_voice::wake_model::WakeEngine;
+use ari_voice::tuning::{self, SessionTake, TakeKind};
+use ari_voice::wake_model::WakeWordModel;
 
-use crate::voice::{FfiCloudSttService, FfiOperatingPoint, FfiWakeSensitivity, FfiWakeWordModel};
+use crate::voice::{FfiCloudSttService, FfiOperatingPoint, FfiTunedSession, FfiWakeSensitivity, FfiWakeWordModel};
 use crate::{AriEngine, FfiLogLevel};
 
 /// How a wake the user could see ended (`ari_voice::wake_log::WakeOutcome`).
@@ -759,8 +760,8 @@ impl SessionHost for ForeignSessionHost {
     }
 }
 
-/// A model's files, read once and shared by many detectors: the tuner builds a
-/// fresh engine for every step of every take's search.
+/// A model's files, read once and shared by many detectors: the tuner's
+/// scoring builds a fresh engine for every step of every take's search.
 #[derive(uniffi::Object)]
 pub struct FfiWakeModelFiles {
     model: Vec<u8>,
@@ -778,15 +779,128 @@ impl FfiWakeModelFiles {
     }
 }
 
+impl FfiWakeModelFiles {
+    /// One of the feature models an openWakeWord classifier sits on.
+    fn feature(&self, name: &str) -> Result<Vec<u8>, String> {
+        match name {
+            OWW_MELSPECTROGRAM_FILE => self.melspectrogram.clone(),
+            OWW_EMBEDDING_FILE => self.embedding.clone(),
+            _ => None,
+        }
+        .ok_or_else(|| format!("{name} was not given"))
+    }
+}
+
+/// The schedule a tuning session is recorded on. See [`tuning`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiTuningSchedule {
+    pub takes: u32,
+    pub run_in_ms: u64,
+    pub get_ready_ms: u64,
+    pub cue_clearance_ms: u64,
+    pub take_ms: u64,
+}
+
+#[uniffi::export]
+pub fn tuning_schedule() -> FfiTuningSchedule {
+    FfiTuningSchedule {
+        takes: tuning::TAKES as u32,
+        run_in_ms: tuning::RUN_IN_MS,
+        get_ready_ms: tuning::GET_READY_MS,
+        cue_clearance_ms: tuning::CUE_CLEARANCE_MS,
+        take_ms: tuning::TAKE_MS,
+    }
+}
+
+/// See [`TakeKind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTakeKind {
+    Phrase,
+    Decoy,
+}
+
+impl From<TakeKind> for FfiTakeKind {
+    fn from(kind: TakeKind) -> Self {
+        match kind {
+            TakeKind::Phrase => Self::Phrase,
+            TakeKind::Decoy => Self::Decoy,
+        }
+    }
+}
+
+impl From<FfiTakeKind> for TakeKind {
+    fn from(kind: FfiTakeKind) -> Self {
+        match kind {
+            FfiTakeKind::Phrase => Self::Phrase,
+            FfiTakeKind::Decoy => Self::Decoy,
+        }
+    }
+}
+
+/// What each take of a session asks for, in order. See [`tuning::take_kinds`].
+#[uniffi::export]
+pub fn tuning_take_kinds() -> Vec<FfiTakeKind> {
+    tuning::take_kinds().into_iter().map(Into::into).collect()
+}
+
+/// One take of a recorded session: what it asked for, and where its samples
+/// are in the session, `start` to `end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSessionTake {
+    pub kind: FfiTakeKind,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// Hears a session's scoring move on: `done` of `total` takes scored.
+#[uniffi::export(with_foreign)]
+pub trait FfiTuningProgress: Send + Sync {
+    fn scored(&self, done: u32, total: u32);
+}
+
+/// Where each take of a recorded session sits. See [`tuning::score`]. `pcm` is
+/// the whole session, as 16-bit little-endian bytes; its first
+/// `run_in_samples` are the room before the first prompt. Blocking, for
+/// several seconds: call it off the main thread.
+#[uniffi::export]
+pub fn score_tuning_session(
+    id: i32,
+    model: FfiWakeWordModel,
+    files: Arc<FfiWakeModelFiles>,
+    pcm: Vec<u8>,
+    run_in_samples: u64,
+    takes: Vec<FfiSessionTake>,
+    progress: Arc<dyn FfiTuningProgress>,
+) -> Result<FfiTunedSession, FfiVoiceError> {
+    let model = WakeWordModel::from(model);
+    let load = |name: &str| {
+        if name == model.asset_filename {
+            Ok(files.model.clone())
+        } else {
+            files.feature(name)
+        }
+    };
+    let takes: Vec<SessionTake> = takes
+        .into_iter()
+        .map(|t| SessionTake { kind: t.kind.into(), samples: t.start as usize..t.end as usize })
+        .collect();
+    let total = takes.len() as u32;
+    let session = tuning::score(
+        id,
+        &model,
+        &load,
+        &samples(&pcm),
+        0..run_in_samples as usize,
+        &takes,
+        &mut |done| progress.scored(done as u32, total),
+    )?;
+    Ok(session.into())
+}
+
 /// The names of the files `model`'s detector needs, its own first.
 #[uniffi::export]
 pub fn wake_model_files(model: FfiWakeWordModel) -> Vec<String> {
-    let mut files = vec![model.asset_filename.clone()];
-    if WakeEngine::from(model.engine) == WakeEngine::OpenWakeWord {
-        files.push(OWW_MELSPECTROGRAM_FILE.into());
-        files.push(OWW_EMBEDDING_FILE.into());
-    }
-    files
+    WakeWordModel::from(model).files().into_iter().map(str::to_string).collect()
 }
 
 /// 16-bit little-endian PCM as samples. Audio crosses UniFFI as bytes: a
@@ -805,7 +919,7 @@ pub fn save_clip(dir: String, stem: String, pcm: Vec<u8>, sidecar: String, max_f
         .map_err(|e| e.to_string().into())
 }
 
-/// One wake engine outside the pipeline, for the tuner and the parity test.
+/// One wake engine outside the pipeline, for the parity tests.
 /// Audio is 16 kHz mono as 16-bit little-endian bytes.
 #[derive(uniffi::Object)]
 pub struct FfiWakeDetector {
@@ -821,14 +935,7 @@ impl FfiWakeDetector {
         reset_on_detection: bool,
         files: Arc<FfiWakeModelFiles>,
     ) -> Result<Arc<Self>, FfiVoiceError> {
-        let load = |name: &str| -> Result<Vec<u8>, String> {
-            match name {
-                OWW_MELSPECTROGRAM_FILE => files.melspectrogram.clone(),
-                OWW_EMBEDDING_FILE => files.embedding.clone(),
-                _ => None,
-            }
-            .ok_or_else(|| format!("{name} was not given"))
-        };
+        let load = |name: &str| files.feature(name);
         let detector = WakeDetector::from_bytes(&model.into(), point.into(), reset_on_detection, &files.model, &load)?;
         Ok(Arc::new(Self { inner: Mutex::new(detector) }))
     }
@@ -836,17 +943,6 @@ impl FfiWakeDetector {
     /// Whether the wake word was detected in `pcm`.
     pub fn process_audio(&self, pcm: Vec<u8>) -> bool {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).process_audio(&samples(&pcm))
-    }
-
-    /// `pcm` fed in reads of `chunk` samples, as the capture loop would:
-    /// whether any read detected. One crossing for a whole take.
-    pub fn process_reads(&self, pcm: Vec<u8>, chunk: u32) -> bool {
-        let mut detector = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut detected = false;
-        for read in samples(&pcm).chunks(chunk.max(1) as usize) {
-            detected |= detector.process_audio(read);
-        }
-        detected
     }
 
     /// openWakeWord only: the score of each 80 ms frame `pcm` completes.

@@ -1,6 +1,7 @@
 //! The bundled wake word models, and the three sensitivities a user picks
 //! between on each.
 
+use crate::detector::{OWW_EMBEDDING_FILE, OWW_MELSPECTROGRAM_FILE};
 use crate::ladder::TunedLadder;
 
 /// The threshold the engine compares against, and how many recent
@@ -108,6 +109,16 @@ impl WakeWordModel {
             WakeSensitivity::Medium => self.medium,
             WakeSensitivity::Low => self.low,
         }
+    }
+
+    /// The files its engine reads, its own first: an openWakeWord classifier
+    /// sits on the two feature models every one of them shares.
+    pub fn files(&self) -> Vec<&str> {
+        let mut files = vec![self.asset_filename.as_str()];
+        if self.engine == WakeEngine::OpenWakeWord {
+            files.extend([OWW_MELSPECTROGRAM_FILE, OWW_EMBEDDING_FILE]);
+        }
+        files
     }
 
     /// This model running on a ladder measured on the user's own phone.
