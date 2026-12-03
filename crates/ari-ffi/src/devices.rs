@@ -87,6 +87,9 @@ pub trait FfiDevicesHost: Send + Sync {
     /// The paired devices changed: who they are, or their names.
     fn changed(&self);
     fn log(&self, message: String);
+    /// Whether the link needs multicast now: hold a Wi-Fi multicast lock
+    /// while it does, and only then, as receiving multicast costs battery.
+    fn discovering(&self, on: bool);
 }
 
 struct ForeignDevicesHost(Arc<dyn FfiDevicesHost>);
@@ -102,6 +105,10 @@ impl Host for ForeignDevicesHost {
 
     fn log(&self, message: &str) {
         self.0.log(message.to_string());
+    }
+
+    fn discovering(&self, on: bool) {
+        self.0.discovering(on);
     }
 }
 
@@ -196,6 +203,8 @@ mod tests {
         fn changed(&self) {}
 
         fn log(&self, _: String) {}
+
+        fn discovering(&self, _: bool) {}
     }
 
     impl Host for Kept {

@@ -9,13 +9,19 @@
 //!
 //! Everything blocks: [`Network`] runs its own threads, and a frontend calls
 //! [`Network::pair`] and [`Network::pair_by_code`] off its main loop.
+//!
+//! On a phone, listening for DNS-SD costs battery (Wi-Fi only passes
+//! multicast to an app holding a lock), so members are looked for in short
+//! bursts, further apart the longer one stays away, and only while one is
+//! out of touch. A device listens on the port it used last, so the others
+//! can reach it where they knew it was without looking at all.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
@@ -32,9 +38,19 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long typing a code looks for devices showing one.
 const LOOK_FOR_CODES: Duration = Duration::from_secs(3);
-/// How often members out of touch are tried again, and the announcement
-/// renewed when the beacon changes.
+/// How often the link looks at what it should be doing: renewing the
+/// announcement as the beacon changes, ending a short code, looking for and
+/// reaching members out of touch.
 const TICK: Duration = Duration::from_secs(30);
+/// How long one burst of looking for members lasts: until the next tick.
+const BURST: Duration = Duration::from_secs(20);
+/// The waits between bursts, and between tries at reaching a member out of
+/// touch, start here and double up to the longest.
+const FIRST_WAIT: Duration = Duration::from_secs(30);
+const LONGEST_WAIT: Duration = Duration::from_secs(300);
+/// How often DNS-SD checks this device's addresses: they rarely change, and
+/// its default of every 5 seconds wakes a phone for nothing.
+const ADDRESS_CHECK_SECS: u32 = 60;
 
 /// What the link tells the frontend.
 pub trait Host: Send + Sync {
@@ -43,6 +59,10 @@ pub trait Host: Send + Sync {
     /// The paired devices changed: who they are, or their names.
     fn changed(&self);
     fn log(&self, message: &str);
+    /// Whether the link needs multicast now: it's looking for members, or
+    /// for a device showing a short code. A phone holds a multicast lock
+    /// while it does.
+    fn discovering(&self, _on: bool) {}
 }
 
 /// The local-network link, running until it's dropped.
@@ -60,8 +80,31 @@ struct Inner {
     found: Mutex<HashMap<DeviceId, SocketAddr>>,
     /// Messages for members out of touch, sent when a session opens.
     waiting: Mutex<HashMap<DeviceId, Vec<Message>>>,
+    /// Members a session is being opened with: DNS-SD can report one twice
+    /// in a moment, and one attempt at a time is enough.
+    reaching: Mutex<HashSet<DeviceId>>,
+    /// When each member that couldn't be reached is tried again.
+    retries: Mutex<HashMap<DeviceId, Retry>>,
+    /// The bursts of looking for members.
+    looking: Mutex<Looking>,
+    /// The reasons multicast is needed now; the host hears when there come
+    /// to be some, and when there are none left.
+    listening: Mutex<u32>,
     mdns: Option<Mdns>,
     stopped: AtomicBool,
+    listener: Mutex<Option<JoinHandle<()>>>,
+}
+
+struct Retry {
+    next: Instant,
+    wait: Duration,
+}
+
+struct Looking {
+    /// When the burst under way ends.
+    until: Option<Instant>,
+    next: Instant,
+    wait: Duration,
 }
 
 struct Peer {
@@ -80,13 +123,25 @@ struct Mdns {
 impl Network {
     /// Start listening for other devices, and, with `discover`, announcing
     /// this one and looking for members with DNS-SD.
-    pub fn start(device: Device, host: Arc<dyn Host>, discover: bool) -> Result<Self, Error> {
-        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(link)?;
-        listener.set_nonblocking(true).map_err(link)?;
+    pub fn start(mut device: Device, host: Arc<dyn Host>, discover: bool) -> Result<Self, Error> {
+        // Where it listened last, unless something else has taken the port.
+        let listener = device
+            .port()
+            .and_then(|port| TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).ok())
+            .map_or_else(|| TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)), Ok)
+            .map_err(link)?;
         let port = listener.local_addr().map_err(link)?.port();
+        if device.port() != Some(port) {
+            device.set_port(port);
+            host.keep(&device.keep());
+        }
         let mdns = if discover {
+            let daemon = ServiceDaemon::new().map_err(link)?;
+            daemon
+                .set_ip_check_interval(ADDRESS_CHECK_SECS)
+                .map_err(link)?;
             Some(Mdns {
-                daemon: ServiceDaemon::new().map_err(link)?,
+                daemon,
                 member: Mutex::default(),
                 pairing: Mutex::default(),
             })
@@ -100,19 +155,25 @@ impl Network {
             peers: Mutex::default(),
             found: Mutex::default(),
             waiting: Mutex::default(),
+            reaching: Mutex::default(),
+            retries: Mutex::default(),
+            looking: Mutex::new(Looking {
+                until: None,
+                next: Instant::now(),
+                wait: FIRST_WAIT,
+            }),
+            listening: Mutex::new(0),
             mdns,
             stopped: AtomicBool::new(false),
+            listener: Mutex::default(),
         });
-        spawn("AriDevicesListen", Arc::downgrade(&inner), move |weak| {
-            listen(weak, listener)
-        });
-        if let Some(mdns) = &inner.mdns {
-            let members = mdns.daemon.browse(SERVICE).map_err(link)?;
-            spawn("AriDevicesFind", Arc::downgrade(&inner), move |weak| {
-                find(weak, members)
-            });
-            inner.announce();
-        }
+        let weak = Arc::downgrade(&inner);
+        let listening = thread::Builder::new()
+            .name("AriDevicesListen".into())
+            .spawn(move || listen(weak, listener))
+            .map_err(link)?;
+        *inner.listener.lock().expect("listener") = Some(listening);
+        inner.announce();
         spawn("AriDevicesTick", Arc::downgrade(&inner), tick);
         Ok(Self { inner })
     }
@@ -194,7 +255,8 @@ impl Network {
             .mdns
             .as_ref()
             .ok_or_else(|| Error::Link("not looking on the network".into()))?;
-        let offers = mdns.daemon.browse(PAIRING).map_err(link)?;
+        self.inner.listen(true);
+        let offers = mdns.daemon.browse(PAIRING);
         let deadline = Instant::now() + LOOK_FOR_CODES;
         // This device's own code, if it's showing one, isn't the one typed.
         let own = mdns
@@ -204,6 +266,9 @@ impl Network {
             .as_ref()
             .map(|(full, _)| full.clone());
         let mut addresses = Vec::new();
+        let offers = offers
+            .inspect_err(|_| self.inner.listen(false))
+            .map_err(link)?;
         while let Ok(event) = offers.recv_deadline(deadline) {
             if let ServiceEvent::ServiceResolved(service) = event
                 && Some(&service.fullname) != own.as_ref()
@@ -217,6 +282,7 @@ impl Network {
             }
         }
         let _ = mdns.daemon.stop_browse(PAIRING);
+        self.inner.listen(false);
         self.pair_by_code_at(typed, &addresses)
     }
 
@@ -286,6 +352,15 @@ impl Drop for Network {
         }
         if let Some(mdns) = &self.inner.mdns {
             let _ = mdns.daemon.shutdown();
+        }
+        // The listener waits in accept: a connection of its own wakes it to
+        // see it's stopped, and it's waited for, so the port is free after.
+        let _ = TcpStream::connect_timeout(
+            &SocketAddr::new(Ipv4Addr::LOCALHOST.into(), self.inner.port),
+            CONNECT_TIMEOUT,
+        );
+        if let Some(listening) = self.inner.listener.lock().expect("listener").take() {
+            let _ = listening.join();
         }
     }
 }
@@ -366,10 +441,27 @@ impl Inner {
         let Some(address) = self.found.lock().expect("found").get(&id).copied() else {
             return;
         };
+        if !self.reaching.lock().expect("reaching").insert(id) {
+            return;
+        }
         let weak = Arc::downgrade(self);
         spawn("AriDevicesReach", weak, move |weak| {
             let Some(inner) = weak.upgrade() else { return };
-            if let Err(error) = inner.connect(id, address) {
+            let reached = inner.connect(id, address);
+            inner.reaching.lock().expect("reaching").remove(&id);
+            let mut retries = inner.retries.lock().expect("retries");
+            match &reached {
+                Ok(()) => {
+                    retries.remove(&id);
+                }
+                Err(_) => {
+                    let wait = backoff(retries.get(&id).map(|r| r.wait));
+                    let next = Instant::now() + wait;
+                    retries.insert(id, Retry { next, wait });
+                }
+            }
+            drop(retries);
+            if let Err(error) = reached {
                 inner
                     .host
                     .log(&format!("couldn't reach {id} at {address}: {error}"));
@@ -480,6 +572,66 @@ impl Inner {
         }
     }
 
+    /// One more reason to need multicast, or one fewer.
+    fn listen(&self, on: bool) {
+        let mut reasons = self.listening.lock().expect("listening");
+        let before = *reasons;
+        *reasons = if on {
+            before + 1
+        } else {
+            before.saturating_sub(1)
+        };
+        if (before == 0) != (*reasons == 0) {
+            self.host.discovering(*reasons > 0);
+        }
+    }
+
+    /// Look for members in bursts while `wanted`, the bursts further apart
+    /// each time, and stop looking once nobody's out of touch.
+    fn look(self: &Arc<Self>, wanted: bool) {
+        let Some(mdns) = &self.mdns else { return };
+        let now = Instant::now();
+        let mut looking = self.looking.lock().expect("looking");
+        if looking.until.is_some_and(|until| now >= until || !wanted) {
+            let _ = mdns.daemon.stop_browse(SERVICE);
+            self.listen(false);
+            looking.until = None;
+            looking.next = now + looking.wait;
+            looking.wait = backoff(Some(looking.wait));
+        }
+        if !wanted {
+            // So the next time a member goes, it's looked for at once.
+            looking.next = now;
+            looking.wait = FIRST_WAIT;
+            return;
+        }
+        if looking.until.is_none() && now >= looking.next {
+            self.listen(true);
+            match mdns.daemon.browse(SERVICE) {
+                Ok(members) => {
+                    looking.until = Some(now + BURST);
+                    spawn("AriDevicesFind", Arc::downgrade(self), move |weak| {
+                        find(weak, members)
+                    });
+                }
+                Err(error) => {
+                    self.listen(false);
+                    self.host
+                        .log(&format!("couldn't look for members: {error}"));
+                }
+            }
+        }
+    }
+
+    /// Whether member `id` is due another try at reaching it.
+    fn retry_due(&self, id: &DeviceId) -> bool {
+        self.retries
+            .lock()
+            .expect("retries")
+            .get(id)
+            .is_none_or(|retry| Instant::now() >= retry.next)
+    }
+
     /// Stop announcing a short code: it's been used, or it's run out.
     fn end_code(&self) {
         let Some(mdns) = &self.mdns else { return };
@@ -499,12 +651,17 @@ impl Peer {
     }
 }
 
+/// Wait for devices reaching this one, until the link stops.
 fn listen(weak: Weak<Inner>, listener: TcpListener) {
-    while let Some(inner) = weak
-        .upgrade()
-        .filter(|i| !i.stopped.load(Ordering::Relaxed))
-    {
-        match listener.accept() {
+    loop {
+        let accepted = listener.accept();
+        let Some(inner) = weak
+            .upgrade()
+            .filter(|i| !i.stopped.load(Ordering::Relaxed))
+        else {
+            return;
+        };
+        match accepted {
             Ok((stream, from)) => {
                 spawn("AriDevicesServe", Arc::downgrade(&inner), move |weak| {
                     let Some(inner) = weak.upgrade() else { return };
@@ -515,10 +672,7 @@ fn listen(weak: Weak<Inner>, listener: TcpListener) {
                     }
                 });
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                drop(inner);
-                thread::sleep(Duration::from_millis(200));
-            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => {
                 inner.host.log(&format!("the listener failed: {error}"));
                 return;
@@ -545,11 +699,14 @@ fn read_peer(weak: Weak<Inner>, id: DeviceId, peer: Arc<Peer>, mut reader: TcpSt
     }
 }
 
+/// Members found during one burst of looking, until it's stopped.
 fn find(weak: Weak<Inner>, members: mdns_sd::Receiver<ServiceEvent>) {
     while let Ok(event) = members.recv() {
         let Some(inner) = weak.upgrade() else { return };
-        let ServiceEvent::ServiceResolved(service) = event else {
-            continue;
+        let service = match event {
+            ServiceEvent::ServiceResolved(service) => service,
+            ServiceEvent::SearchStopped(_) => return,
+            _ => continue,
         };
         let name = mdns_sd::instance_name_unescaped(&service.fullname);
         let Some(heard) = from_hex::<8>(&name) else {
@@ -565,10 +722,9 @@ fn find(weak: Weak<Inner>, members: mdns_sd::Receiver<ServiceEvent>) {
 }
 
 /// Renew the announcement when the beacon changes, end a short code that's
-/// run out, and try the members out of touch again.
+/// run out, and look for and try the members out of touch.
 fn tick(weak: Weak<Inner>) {
     loop {
-        thread::sleep(TICK);
         let Some(inner) = weak
             .upgrade()
             .filter(|i| !i.stopped.load(Ordering::Relaxed))
@@ -595,10 +751,20 @@ fn tick(weak: Weak<Inner>) {
                 .filter(|id| !peers.contains_key(id))
                 .collect()
         };
+        inner.look(!out_of_touch.is_empty());
         for id in out_of_touch {
-            inner.reach(id);
+            if inner.retry_due(&id) {
+                inner.reach(id);
+            }
         }
+        drop(inner);
+        thread::sleep(TICK);
     }
+}
+
+/// The wait after `previous`: the first, or double it, up to the longest.
+fn backoff(previous: Option<Duration>) -> Duration {
+    previous.map_or(FIRST_WAIT, |wait| (wait * 2).min(LONGEST_WAIT))
 }
 
 fn spawn(name: &str, weak: Weak<Inner>, run: impl FnOnce(Weak<Inner>) + Send + 'static) {
@@ -746,9 +912,17 @@ mod tests {
         let ((laptop, laptop_host), (phone, phone_host)) = paired();
 
         assert_eq!(names(&phone), ["Laptop"]);
-        let kept = laptop_host.kept.lock().unwrap().clone().unwrap();
-        assert_eq!(Device::restore(&kept).unwrap().paired()[0].name, "Pixel");
-        assert!(phone_host.kept.lock().unwrap().is_some());
+        // Kept just after the pairing shows.
+        let kept_paired = |host: &Recorder| {
+            host.kept
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|kept| Device::restore(kept).unwrap().paired().len() == 1)
+        };
+        assert!(eventually(
+            || kept_paired(&laptop_host) && kept_paired(&phone_host)
+        ));
         assert!(laptop_host.changes.load(Ordering::Relaxed) > 0);
         assert!(phone_host.changes.load(Ordering::Relaxed) > 0);
         // The phone reached the laptop to pair, so it opens a session there.
@@ -797,6 +971,39 @@ mod tests {
         assert!(eventually(|| names(&phone).is_empty()));
         let kept = phone_host.kept.lock().unwrap().clone().unwrap();
         assert!(Device::restore(&kept).unwrap().paired().is_empty());
+    }
+
+    #[test]
+    fn waits_double_from_half_a_minute_to_five_minutes() {
+        let mut waits = vec![backoff(None)];
+        for _ in 0..5 {
+            waits.push(backoff(waits.last().copied()));
+        }
+        let secs: Vec<u64> = waits.iter().map(Duration::as_secs).collect();
+        assert_eq!(secs, [30, 60, 120, 240, 300, 300]);
+    }
+
+    #[test]
+    fn a_restarted_device_listens_where_it_did_before() {
+        let (laptop, host) = network("Laptop", Kind::Computer);
+        let port = laptop.port();
+        let kept = host.kept.lock().unwrap().clone().unwrap();
+        assert_eq!(Device::restore(&kept).unwrap().port(), Some(port));
+        drop(laptop);
+
+        let again = Network::start(Device::restore(&kept).unwrap(), host, false).unwrap();
+        assert_eq!(again.port(), port);
+    }
+
+    #[test]
+    fn a_device_whose_port_is_taken_listens_elsewhere_and_keeps_that() {
+        let (laptop, host) = network("Laptop", Kind::Computer);
+        let kept = host.kept.lock().unwrap().clone().unwrap();
+        // The laptop still holds its port, so a copy of it can't.
+        let copy = Network::start(Device::restore(&kept).unwrap(), host.clone(), false).unwrap();
+        assert_ne!(copy.port(), laptop.port());
+        let kept = host.kept.lock().unwrap().clone().unwrap();
+        assert_eq!(Device::restore(&kept).unwrap().port(), Some(copy.port()));
     }
 
     #[test]

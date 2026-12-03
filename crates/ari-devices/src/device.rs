@@ -131,6 +131,10 @@ struct State {
     name: String,
     kind: Kind,
     group: Option<Group>,
+    /// Where this device last listened on the local network: kept, so after
+    /// a restart the others find it where it was without looking.
+    #[serde(default)]
+    port: Option<u16>,
 }
 
 /// A pairing code on show, or the secret a typed short code came to.
@@ -194,6 +198,7 @@ impl Device {
                 name: name.into(),
                 kind,
                 group: None,
+                port: None,
             },
             invite: None,
             code: None,
@@ -226,6 +231,15 @@ impl Device {
 
     pub fn name(&self) -> &str {
         &self.state.name
+    }
+
+    /// Where this device last listened on the local network.
+    pub fn port(&self) -> Option<u16> {
+        self.state.port
+    }
+
+    pub fn set_port(&mut self, port: u16) {
+        self.state.port = Some(port);
     }
 
     /// Whether this device is in a group, alone or not. A device another

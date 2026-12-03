@@ -30,6 +30,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `FfiDevices` in `ari-ffi`: a phone's identity, pairing by scanning a computer's QR code
   or typing its short code, renaming, removing, and the paired devices, with
   `FfiDevicesHost` keeping the state and hearing of changes.
+- The local-network link spares a phone's battery. It looks for paired devices only while
+  one is out of touch, in short bursts further apart the longer it stays away, and says
+  when it needs multicast (`Host::discovering`, `FfiDevicesHost::discovering`) so a phone
+  holds Wi-Fi's multicast lock only then. It listens on the port it used last, so the
+  others reach it where they knew it was; tries a device that's away at growing
+  intervals up to 5 minutes; opens one connection at a time to each device; waits for
+  connections instead of checking for them five times a second; and checks its own
+  addresses once a minute rather than every 5 seconds.
 - The sensitivity tuner's measuring, moved from ari-android's `SensitivityTuner.kt`:
   `ari_voice::tuning` holds the schedule a session is recorded on, the order of its takes
   (the wake phrase and a decoy in turn) and `score`, which finds each take's threshold by
