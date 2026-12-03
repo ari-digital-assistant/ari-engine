@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   last-change-wins records; removal with a new beacon key; members' encrypted Noise `IK`
   sessions; and `Network`, the local-network link: a TCP listener, DNS-SD announcing
   each member under a beacon only the group can read, and catching up on what a member
-  missed when a session opens. Bluetooth comes later.
+  missed when a session opens.
 - `FfiDevices` in `ari-ffi`: a phone's identity, pairing by scanning a computer's QR code
   or typing its short code, renaming, removing, and the paired devices, with
   `FfiDevicesHost` keeping the state and hearing of changes.
@@ -38,6 +38,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   intervals up to 5 minutes; opens one connection at a time to each device; waits for
   connections instead of checking for them five times a second; and checks its own
   addresses once a minute rather than every 5 seconds.
+- Paired devices link over Bluetooth too, the frontend running the radio: each advertises
+  its beacon in Ari's service data, and the same sessions run over a GATT connection
+  whose bytes the frontend carries (`Host::bluetooth_*`, `Network::bluetooth_*`, and
+  the same on `FfiDevicesHost` and `FfiDevices`). Pairing by QR code falls back to
+  Bluetooth when the code's addresses don't answer, a typed short code finds the device
+  showing it over Bluetooth when the network has none, and members out of touch are
+  looked for over Bluetooth in the same bursts as on the network. A session on Bluetooth
+  moves to the network as soon as the other device can be reached there, since an idle
+  Bluetooth connection costs more battery: each tells the other its addresses when the
+  session opens and whenever they change (`Message::Addresses`). Network sessions send
+  TCP keepalive probes, so a device that drops off the network is noticed within about a
+  minute and a half and looked for, over Bluetooth too.
 - The sensitivity tuner's measuring, moved from ari-android's `SensitivityTuner.kt`:
   `ari_voice::tuning` holds the schedule a session is recorded on, the order of its takes
   (the wake phrase and a decoy in turn) and `score`, which finds each take's threshold by

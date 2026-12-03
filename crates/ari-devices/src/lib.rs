@@ -9,6 +9,7 @@
 mod bytes;
 mod device;
 mod invite;
+mod link;
 mod message;
 mod net;
 mod session;

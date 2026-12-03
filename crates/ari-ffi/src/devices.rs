@@ -90,6 +90,19 @@ pub trait FfiDevicesHost: Send + Sync {
     /// Whether the link needs multicast now: hold a Wi-Fi multicast lock
     /// while it does, and only then, as receiving multicast costs battery.
     fn discovering(&self, on: bool);
+    /// Advertise `data` in Ari's Bluetooth service data, in place of what
+    /// was, or stop advertising.
+    fn bluetooth_advertise(&self, data: Option<Vec<u8>>);
+    /// Whether to scan for Ari's Bluetooth advertisements, telling
+    /// [`FfiDevices::bluetooth_heard`] each one heard.
+    fn bluetooth_scan(&self, on: bool);
+    /// Connect to `device`, as it was heard, then tell
+    /// [`FfiDevices::bluetooth_opened`], or [`FfiDevices::bluetooth_failed`].
+    fn bluetooth_connect(&self, device: String);
+    /// Send `bytes` on Bluetooth connection `link`, in order after the last,
+    /// split to the connection's MTU.
+    fn bluetooth_send(&self, link: u64, bytes: Vec<u8>);
+    fn bluetooth_close(&self, link: u64);
 }
 
 struct ForeignDevicesHost(Arc<dyn FfiDevicesHost>);
@@ -109,6 +122,26 @@ impl Host for ForeignDevicesHost {
 
     fn discovering(&self, on: bool) {
         self.0.discovering(on);
+    }
+
+    fn bluetooth_advertise(&self, data: Option<Vec<u8>>) {
+        self.0.bluetooth_advertise(data);
+    }
+
+    fn bluetooth_scan(&self, on: bool) {
+        self.0.bluetooth_scan(on);
+    }
+
+    fn bluetooth_connect(&self, device: &str) {
+        self.0.bluetooth_connect(device.to_string());
+    }
+
+    fn bluetooth_send(&self, link: u64, bytes: &[u8]) {
+        self.0.bluetooth_send(link, bytes.to_vec());
+    }
+
+    fn bluetooth_close(&self, link: u64) {
+        self.0.bluetooth_close(link);
     }
 }
 
@@ -168,6 +201,31 @@ impl FfiDevices {
         Ok((&self.network.pair_by_code(&typed)?).into())
     }
 
+    /// Ari's service data, `data`, heard from Bluetooth device `device`.
+    pub fn bluetooth_heard(&self, device: String, data: Vec<u8>) {
+        self.network.bluetooth_heard(&device, &data);
+    }
+
+    /// Bluetooth connection `link` opened with `device`: one asked for
+    /// (`outgoing`), or one another device made to this one.
+    pub fn bluetooth_opened(&self, link: u64, device: String, outgoing: bool) {
+        self.network.bluetooth_opened(link, &device, outgoing);
+    }
+
+    /// `bytes` arrived on Bluetooth connection `link`, in order.
+    pub fn bluetooth_received(&self, link: u64, bytes: Vec<u8>) {
+        self.network.bluetooth_received(link, &bytes);
+    }
+
+    pub fn bluetooth_closed(&self, link: u64) {
+        self.network.bluetooth_closed(link);
+    }
+
+    /// The connection asked for to `device` won't open.
+    pub fn bluetooth_failed(&self, device: String) {
+        self.network.bluetooth_failed(&device);
+    }
+
     /// Remove the paired device with id `id`, telling the others and it.
     pub fn remove(&self, id: String) -> Result<(), FfiDevicesError> {
         let member = self
@@ -205,6 +263,16 @@ mod tests {
         fn log(&self, _: String) {}
 
         fn discovering(&self, _: bool) {}
+
+        fn bluetooth_advertise(&self, _: Option<Vec<u8>>) {}
+
+        fn bluetooth_scan(&self, _: bool) {}
+
+        fn bluetooth_connect(&self, _: String) {}
+
+        fn bluetooth_send(&self, _: u64, _: Vec<u8>) {}
+
+        fn bluetooth_close(&self, _: u64) {}
     }
 
     impl Host for Kept {

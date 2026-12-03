@@ -524,6 +524,8 @@ impl Device {
                 Ok(true)
             }
             Message::BeaconKey { .. } => Ok(false),
+            // Where a session runs is the network's business, not the group's.
+            Message::Addresses(_) => Ok(false),
         }
     }
 

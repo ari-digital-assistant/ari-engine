@@ -65,6 +65,19 @@ impl Invite {
     }
 }
 
+impl Invite {
+    /// What the device showing this code broadcasts over Bluetooth while it
+    /// does, so the device that scanned it can find it without a network:
+    /// meaningless to anyone without the code.
+    pub(crate) fn beacon(&self) -> [u8; 8] {
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &self.secret);
+        let tag = ring::hmac::sign(&key, b"ari pairing beacon");
+        tag.as_ref()[..8]
+            .try_into()
+            .expect("an HMAC is longer than eight bytes")
+    }
+}
+
 /// Leaves the secret out, so a code that ends up in a log can't be used.
 impl fmt::Debug for Invite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

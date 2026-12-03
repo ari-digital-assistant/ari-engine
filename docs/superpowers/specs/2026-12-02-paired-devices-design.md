@@ -108,7 +108,50 @@ an hour and identifies nothing.
 - **Bluetooth.** An advertisement with Ari's 128-bit service UUID, the beacon
   in its service data, and a GATT service carrying `IK` session frames. A
   legacy advertisement leaves about ten bytes of service data, enough for a
-  beacon and, during a vote, a score.
+  beacon and, during a vote, a score. See below.
+
+## The Bluetooth link
+
+Bluetooth Low Energy carries the same `IK` sessions as the local network, for
+devices near each other when a network keeps them apart, and its
+advertisements are how a device knows another is near.
+
+- **The service.** UUID `05bce408-8241-45b7-af46-511c64943d6f`, with two
+  characteristics: one the connecting device writes to
+  (`030259dc-5c92-4891-a0ff-a1d045ed3cb7`), and one the other notifies on
+  (`4c0291e1-14a0-48b2-a9a0-f4cf2b9b2388`). Together they're an ordered stream
+  of bytes each way, carrying the local network's frames, a two-byte length
+  and the bytes, so the sessions run on it unchanged. The frontend splits what
+  it sends to the connection's MTU and keeps its writes in order.
+- **Advertisements.** Every member advertises the service UUID with a kind
+  byte and its eight-byte beacon in the service data. A device showing a QR
+  code advertises a pairing beacon as well: an HMAC of the code's secret, so
+  the device that scanned it finds it without a network. A device showing a
+  short code advertises that it is, for the device typing it to find.
+- **Roles.** Every device advertises and runs the GATT server. A device that
+  hears a member's beacon, or the pairing beacon of a code it scanned,
+  connects as the central; if both do, the link keeps the session that opened
+  last, as on the network.
+- **Battery.** Advertising runs all the time at the lowest rate. Scanning runs
+  only while a member is out of touch on every link, in the same bursts as
+  DNS-SD, and while pairing. An open Bluetooth connection costs more than an
+  idle network one, so a session on Bluetooth moves to the network when it
+  can: each side sends its network addresses when the session opens and
+  whenever they change, and the other tries them. The device that accepts the
+  network session closes the Bluetooth one (the one with the later id waits a
+  few seconds before trying, so both rarely do). Network sessions send TCP
+  keepalive probes, so a device that drops off the network is noticed within
+  about a minute and a half and looked for, Bluetooth included.
+- **Near.** The engine notes when it last heard each member's beacon over
+  Bluetooth, which the alarm rule reads.
+- **Where the code goes.** The engine decides what to advertise, when to scan
+  and whom to connect to, and runs the sessions; it tells the frontend through
+  the host (advertise, scan, connect, send, close), and the frontend tells it
+  what it hears, opens, receives and loses. The frontends run the radio:
+  Android's `BluetoothLeAdvertiser`, `BluetoothLeScanner` and GATT server and
+  client, with the Nearby devices permission (scanning declared as not for
+  location); BlueZ over D-Bus on Linux, through `zbus`, already in the
+  desktop's tree.
 
 ## Messages
 
@@ -116,7 +159,8 @@ Each message is one encrypted Noise transport frame holding JSON
 `{ "type": ..., "body": ... }`. The first types are `member`, the latest
 record of one member (paired, renamed or removed, stamped with when it
 changed, the newer record winning, so members agree whatever order records
-reach them in) and `beacon-key`. When a session opens, each side sends every
+reach them in), `beacon-key`, and `addresses`, where the sender listens on the
+network, sent over Bluetooth sessions only. When a session opens, each side sends every
 record it holds and its beacon key, so whatever one missed while they were
 apart reaches it then; a message for a member out of touch also waits for its
 next session. The local-network link puts a two-byte length before each
@@ -167,7 +211,9 @@ it's added, and Keith approves it then:
 2. **Engine:** the local-network link, tested with two engines on one machine.
 3. **Pairing screens** on both apps, pairing over the local network, which
    Keith's office network allows.
-4. **Bluetooth link** on both apps. Check: pair with the phone's Wi-Fi off.
+4. **Bluetooth link:** the engine's side first, tested with two engines
+   passing Bluetooth bytes in memory; then BlueZ on the desktop; then Android.
+   Check: pair with the phone's Wi-Fi off, and rename over Bluetooth.
 5. The vote, then handoff, then alarms, each with its own short design.
 
 [Noise]: https://noiseprotocol.org/noise.html

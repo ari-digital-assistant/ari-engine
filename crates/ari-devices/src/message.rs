@@ -1,5 +1,7 @@
 //! What members send each other over a session.
 
+use std::net::SocketAddr;
+
 use serde::{Deserialize, Serialize};
 
 use crate::bytes::key;
@@ -18,4 +20,8 @@ pub enum Message {
         key: [u8; 32],
         at: i64,
     },
+    /// Where the sender listens on the network now, told over a Bluetooth
+    /// session: the other member moves the session to the network if it can
+    /// reach one of them, as an idle Bluetooth connection costs more battery.
+    Addresses(Vec<SocketAddr>),
 }
