@@ -176,17 +176,19 @@ impl Network {
     /// Pair with the device whose QR code was scanned, at one of the
     /// addresses it lists. The device it paired with.
     pub fn pair(&self, invite: &Invite) -> Result<Member, Error> {
-        let mut stream = reach_any(&invite.addresses)?;
+        let (mut stream, address) = reach_any(&invite.addresses)?;
         let (scanning, first) = self.inner.device().scan(invite)?;
         write_frame(&mut stream, &first)?;
         let reply = read_frame(&mut stream)?;
         let paired = self.inner.device().finish_scan(scanning, &reply)?;
-        Ok(self.inner.paired(paired))
+        Ok(self.inner.paired_at(paired, address))
     }
 
     /// Pair by the short code typed, with whichever device showing one on
     /// the network it's for.
     pub fn pair_by_code(&self, typed: &str) -> Result<Member, Error> {
+        // Before looking: a mistyped code is said so at once.
+        crate::shortcode::digits(typed)?;
         let mdns = self
             .inner
             .mdns
@@ -194,9 +196,18 @@ impl Network {
             .ok_or_else(|| Error::Link("not looking on the network".into()))?;
         let offers = mdns.daemon.browse(PAIRING).map_err(link)?;
         let deadline = Instant::now() + LOOK_FOR_CODES;
+        // This device's own code, if it's showing one, isn't the one typed.
+        let own = mdns
+            .pairing
+            .lock()
+            .expect("pairing")
+            .as_ref()
+            .map(|(full, _)| full.clone());
         let mut addresses = Vec::new();
         while let Ok(event) = offers.recv_deadline(deadline) {
-            if let ServiceEvent::ServiceResolved(service) = event {
+            if let ServiceEvent::ServiceResolved(service) = event
+                && Some(&service.fullname) != own.as_ref()
+            {
                 addresses.extend(
                     service
                         .get_addresses_v4()
@@ -238,7 +249,7 @@ impl Network {
         write_frame(&mut stream, &first)?;
         let reply = read_frame(&mut stream)?;
         let paired = self.inner.device().finish_scan(scanning, &reply)?;
-        Ok(self.inner.paired(paired))
+        Ok(self.inner.paired_at(paired, address))
     }
 
     /// Rename this device, telling the members.
@@ -296,6 +307,15 @@ impl Inner {
         self.kept();
         self.send(paired.announce);
         paired.member
+    }
+
+    /// A pairing this device reached the other at `address` for: as
+    /// [`Self::paired`], and a session opened there at once, rather than
+    /// waiting for DNS-SD to find it.
+    fn paired_at(self: &Arc<Self>, paired: Paired, address: SocketAddr) -> Member {
+        let member = self.paired(paired);
+        self.found(member.id(), address);
+        member
     }
 
     /// Announce this device as a member under its current beacon, or stop
@@ -600,11 +620,12 @@ fn reach(address: SocketAddr) -> Result<TcpStream, Error> {
     Ok(stream)
 }
 
-fn reach_any(addresses: &[SocketAddr]) -> Result<TcpStream, Error> {
+/// The first of `addresses` that answers, and the connection to it.
+fn reach_any(addresses: &[SocketAddr]) -> Result<(TcpStream, SocketAddr), Error> {
     let mut last = Error::Link("the code lists no addresses".into());
     for address in addresses {
         match reach(*address) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => return Ok((stream, *address)),
             Err(error) => last = error,
         }
     }
@@ -730,7 +751,10 @@ mod tests {
         assert!(phone_host.kept.lock().unwrap().is_some());
         assert!(laptop_host.changes.load(Ordering::Relaxed) > 0);
         assert!(phone_host.changes.load(Ordering::Relaxed) > 0);
-        assert!(laptop.connected().is_empty() && phone.connected().is_empty());
+        // The phone reached the laptop to pair, so it opens a session there.
+        assert!(eventually(
+            || phone.connected() == [id(&laptop)] && laptop.connected() == [id(&phone)]
+        ));
     }
 
     #[test]
@@ -748,11 +772,16 @@ mod tests {
     }
 
     #[test]
-    fn what_a_member_missed_reaches_it_when_they_meet_again() {
-        let ((laptop, _), (phone, _)) = paired();
-        laptop.rename("Keith's laptop");
-        assert_eq!(names(&phone), ["Laptop"]);
+    fn what_a_member_missed_while_it_was_off_reaches_it_when_they_meet_again() {
+        let ((laptop, _), (phone, phone_host)) = paired();
+        assert!(eventually(|| laptop.connected().len() == 1));
+        let kept = phone_host.kept.lock().unwrap().clone().unwrap();
+        drop(phone);
+        assert!(eventually(|| laptop.connected().is_empty()));
 
+        laptop.rename("Keith's laptop");
+        let phone = Network::start(Device::restore(&kept).unwrap(), phone_host, false).unwrap();
+        assert_eq!(names(&phone), ["Laptop"]);
         phone.found(id(&laptop), here(&laptop));
         assert!(eventually(|| names(&phone) == ["Keith's laptop"]));
     }

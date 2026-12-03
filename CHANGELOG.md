@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sessions; and `Network`, the local-network link: a TCP listener, DNS-SD announcing
   each member under a beacon only the group can read, and catching up on what a member
   missed when a session opens. Bluetooth comes later.
+- `FfiDevices` in `ari-ffi`: a phone's identity, pairing by scanning a computer's QR code
+  or typing its short code, renaming, removing, and the paired devices, with
+  `FfiDevicesHost` keeping the state and hearing of changes.
 - The sensitivity tuner's measuring, moved from ari-android's `SensitivityTuner.kt`:
   `ari_voice::tuning` holds the schedule a session is recorded on, the order of its takes
   (the wake phrase and a decoy in turn) and `score`, which finds each take's threshold by

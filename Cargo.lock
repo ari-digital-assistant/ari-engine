@@ -126,6 +126,7 @@ name = "ari-ffi"
 version = "0.2.0"
 dependencies = [
  "ari-core",
+ "ari-devices",
  "ari-engine",
  "ari-llm",
  "ari-runtime",
