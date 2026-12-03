@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/ari-core",
+    "crates/ari-devices",
     "crates/ari-engine",
     "crates/ari-skills",
     "crates/ari-skill-loader",

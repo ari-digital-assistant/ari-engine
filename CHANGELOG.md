@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ari-devices`, the start of paired devices (`docs/superpowers/specs/2026-12-02-paired-devices-design.md`):
+  each device's key pair; pairing by a QR code's one-time secret over Noise `IKpsk1`,
+  either way round, the device already in a group bringing the other in; pairing two
+  computers by an 8-digit code through SPAKE2; the group's members kept in step by
+  last-change-wins records; removal with a new beacon key; members' encrypted Noise `IK`
+  sessions; and `Network`, the local-network link: a TCP listener, DNS-SD announcing
+  each member under a beacon only the group can read, and catching up on what a member
+  missed when a session opens. Bluetooth comes later.
 - The sensitivity tuner's measuring, moved from ari-android's `SensitivityTuner.kt`:
   `ari_voice::tuning` holds the schedule a session is recorded on, the order of its takes
   (the wake phrase and a decoy in turn) and `score`, which finds each take's threshold by
