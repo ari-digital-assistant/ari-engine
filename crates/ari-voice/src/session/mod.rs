@@ -261,6 +261,13 @@ pub trait SessionHost: Send + Sync {
     /// The user saw a wake nobody had called Ari for.
     fn false_wake(&self);
 
+    /// Whether the user is using this device now, asked as a wake is
+    /// claimed in the wake vote: a phone with its screen on and unlocked, a
+    /// computer unlocked with input in the last 30 seconds.
+    fn in_use(&self) -> bool {
+        false
+    }
+
     /// A dictation's transcript.
     fn dictated(&self, text: &str);
 

@@ -2,7 +2,7 @@
 //! when a scenario says so. Each scenario is what `VoiceSession.kt` did for
 //! that situation on the phone.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -17,6 +17,7 @@ use crate::cloud_stt::CloudSttFailure;
 use crate::endpoint::ListenEnd;
 use crate::pipeline::LogLevel;
 use crate::stt::{ListenEnded, ListenParams, SttError, SttEvent};
+use crate::vote::{Ballot, VoteOutcome, WakeClaim};
 use crate::wake_log::WakeOutcome;
 use crate::wake_phrase::EarlyNameCheck;
 
@@ -33,6 +34,7 @@ enum Ev {
     Outcome(WakeOutcome, bool),
     ListenEnded(ListenEnd, i64),
     EarlyName(EarlyNameCheck, i64, bool),
+    Vote(VoteOutcome),
     Capture(Capture),
     Logged(LoggedTurn),
     FactsChanged,
@@ -52,6 +54,19 @@ struct Fake {
     listen: Mutex<u64>,
     jobs: Mutex<VecDeque<(Job, Tag)>>,
     engine: Mutex<VecDeque<(EngineCall, Tag)>>,
+    /// How the wake vote comes out if asked now; none when no paired device
+    /// is in touch.
+    vote: Mutex<Option<Arc<Mutex<VoteOutcome>>>>,
+    claims: Mutex<Vec<WakeClaim>>,
+    conversations: Mutex<Vec<bool>>,
+}
+
+struct FakeBallot(Arc<Mutex<VoteOutcome>>);
+
+impl Ballot for FakeBallot {
+    fn decide(&self) -> VoteOutcome {
+        self.0.lock().unwrap().clone()
+    }
 }
 
 const PREROLL: [i16; 4] = [1, 2, 3, 4];
@@ -170,6 +185,17 @@ impl SessionIo for Fake {
     fn early_name(&self, result: EarlyNameCheck, after_ms: i64, in_time: bool) {
         self.push(Ev::EarlyName(result, after_ms, in_time));
     }
+    fn claim_wake(&self, claim: WakeClaim) -> Option<Box<dyn Ballot>> {
+        self.claims.lock().unwrap().push(claim);
+        let vote = self.vote.lock().unwrap().clone()?;
+        Some(Box::new(FakeBallot(vote)))
+    }
+    fn vote_decided(&self, outcome: &VoteOutcome) {
+        self.push(Ev::Vote(outcome.clone()));
+    }
+    fn conversation(&self, active: bool) {
+        self.conversations.lock().unwrap().push(active);
+    }
     fn run(&self, job: Job, tag: Tag) {
         self.jobs.lock().unwrap().push_back((job, tag));
     }
@@ -251,6 +277,9 @@ impl S {
             listen: Mutex::new(0),
             jobs: Mutex::default(),
             engine: Mutex::default(),
+            vote: Mutex::default(),
+            claims: Mutex::default(),
+            conversations: Mutex::default(),
         };
         let mut core = Core::new();
         core.configure(config);
@@ -323,6 +352,28 @@ impl S {
     fn logs(&self) -> Vec<String> {
         self.io.logs.lock().unwrap().clone()
     }
+
+    /// A paired device in touch, and how the vote would come out now.
+    fn vote(&self, outcome: VoteOutcome) {
+        let mut vote = self.io.vote.lock().unwrap();
+        match vote.as_ref() {
+            Some(now) => *now.lock().unwrap() = outcome,
+            None => *vote = Some(Arc::new(Mutex::new(outcome))),
+        }
+    }
+}
+
+fn won(rivals: usize) -> VoteOutcome {
+    VoteOutcome::Won { rivals }
+}
+
+fn lost(conversation: bool) -> VoteOutcome {
+    VoteOutcome::Lost { to: "phone".into(), conversation }
+}
+
+/// What a wake that lost its vote ends with: nothing seen, the wake word back on.
+fn ended_unseen(conversation: bool) -> [Ev; 5] {
+    [Ev::Vote(lost(conversation)), Ev::Outcome(WakeOutcome::LostVote, true), Ev::StopListen, Ev::StopSpeaking, idle(false)]
 }
 
 fn spoken(events: &[Ev]) -> Vec<(u64, String, bool)> {
@@ -1403,4 +1454,157 @@ fn with_barge_in_the_chime_waits_until_ari_has_finished_answering() {
     assert_eq!(s.take(), []);
     s.advance(1_000);
     assert_eq!(s.take().last(), Some(&idle(false)));
+}
+
+// ── The wake vote ───────────────────────────────────────────────────────
+
+#[test]
+fn a_wake_put_to_the_vote_shows_once_the_wait_is_up_and_it_has_won() {
+    let mut s = S::new(streaming(), keep_everything());
+    s.vote(won(1));
+    assert!(s.start(true, true));
+    assert_eq!(*s.io.claims.lock().unwrap(), [WakeClaim { in_use: false, clarity_db: 0.0 }]);
+    assert_eq!(s.take(), [listening(""), Ev::Listen { id: 1, rewind: 2.0, give_up: Some(3_000), limit: Some(6_000) }]);
+
+    // The name comes at once, but the vote's wait isn't up.
+    s.advance(100);
+    s.stt(partial("what time", Some(true)));
+    s.advance(299);
+    assert_eq!(s.take(), []);
+    s.advance(1);
+    assert_eq!(
+        s.take(),
+        [Ev::EarlyName(EarlyNameCheck::Pass, 400, true), Ev::Vote(won(1)), Ev::Reveal, Ev::Cue(1.0), listening("what time")]
+    );
+    s.stt(done("what time is it", "hey ari what time is it", Some(true)));
+    assert_eq!(s.take()[0], Ev::Outcome(WakeOutcome::Accepted, false));
+}
+
+#[test]
+fn a_claim_that_arrives_before_the_name_is_heard_can_still_win() {
+    let mut s = S::new(streaming(), keep_everything());
+    s.vote(won(0));
+    s.start(true, true);
+    s.take();
+    s.advance(400);
+    assert_eq!(s.take(), []);
+    s.vote(lost(false));
+    s.advance(300);
+    s.stt(partial("what time", Some(true)));
+    let events = s.take();
+    assert_eq!(events[0], Ev::EarlyName(EarlyNameCheck::Pass, 700, true));
+    assert_eq!(events[1..], ended_unseen(false));
+    // Not a false wake, and nothing is kept: the user did call Ari.
+    assert!(!events.contains(&Ev::FalseWake));
+    assert!(wake_captures(&events).is_empty());
+    assert!(!s.core.is_active());
+}
+
+#[test]
+fn a_wake_that_has_lost_by_the_end_of_the_wait_ends_unseen() {
+    let mut s = S::new(streaming(), keep_everything());
+    s.vote(won(0));
+    s.start(true, true);
+    s.take();
+    s.advance(200);
+    s.stt(partial("what", Some(false)));
+    s.vote(lost(false));
+    s.advance(200);
+    assert_eq!(s.take(), ended_unseen(false));
+}
+
+#[test]
+fn a_paired_device_in_a_conversation_ends_a_wake_at_once() {
+    let mut s = S::new(streaming(), keep_everything());
+    s.vote(lost(true));
+    assert!(s.start(true, true));
+    let events = s.take();
+    assert_eq!(events[..2], [listening(""), Ev::Listen { id: 1, rewind: 2.0, give_up: Some(3_000), limit: Some(6_000) }]);
+    assert_eq!(events[2..], ended_unseen(true));
+    assert!(!s.core.is_active());
+}
+
+#[test]
+fn with_no_paired_device_in_touch_a_wake_shows_as_soon_as_it_names_ari() {
+    let mut s = S::new(streaming(), keep_everything());
+    s.start(true, true);
+    assert_eq!(s.io.claims.lock().unwrap().len(), 1);
+    s.take();
+    s.stt(partial("what time", Some(true)));
+    assert_eq!(s.take(), [Ev::EarlyName(EarlyNameCheck::Pass, 0, true), Ev::Reveal, Ev::Cue(1.0), listening("what time")]);
+
+    // A tap on the mic, or a wake shown at once, isn't voted on.
+    for (verify_wake, quiet) in [(false, false), (true, false)] {
+        let mut s = S::new(streaming(), keep_everything());
+        s.vote(lost(false));
+        s.start(verify_wake, quiet);
+        assert!(s.io.claims.lock().unwrap().is_empty());
+        assert!(s.core.is_active());
+    }
+}
+
+#[test]
+fn the_early_name_check_waits_for_the_vote() {
+    let mut s = S::new(cloud(), keep_everything());
+    s.vote(won(0));
+    s.start(true, true);
+    s.take();
+    let (_, epoch) = s.job();
+    s.advance(200);
+    s.finish(epoch, Finished::NameChecked(Some(EarlyNameCheck::Pass)));
+    assert_eq!(s.take(), []);
+    s.advance(200);
+    assert_eq!(s.take(), [Ev::EarlyName(EarlyNameCheck::Pass, 400, true), Ev::Vote(won(0)), Ev::Reveal]);
+}
+
+#[test]
+fn a_cold_start_waits_for_the_vote_and_can_lose_it() {
+    let mut s = S::new(SttStatus::default(), keep_everything());
+    s.vote(won(0));
+    assert!(s.start(true, true));
+    assert_eq!(s.take(), [Ev::State(SessionState::Preparing { message: "One moment.".into() })]);
+    s.no_job();
+    s.vote(lost(false));
+    s.advance(400);
+    assert_eq!(s.take(), ended_unseen(false));
+    s.no_job();
+
+    // Won, it goes on as a cold start does.
+    let mut s = S::new(SttStatus::default(), keep_everything());
+    s.vote(won(0));
+    s.start(true, true);
+    s.take();
+    s.advance(400);
+    assert_eq!(
+        s.take(),
+        [
+            Ev::Vote(won(0)),
+            Ev::Reveal,
+            Ev::Outcome(WakeOutcome::ColdStart, false),
+            Ev::Speak { id: 1, text: "One moment.".into(), flush: false },
+        ]
+    );
+    assert_eq!(s.job().0, Job::LoadSpeechModel);
+}
+
+#[test]
+fn the_paired_devices_hear_when_a_conversation_opens_and_ends() {
+    let mut s = S::new(streaming(), keep_everything());
+    s.start(false, false);
+    s.stt(done("play some music", "play some music", None));
+    s.answer(flagged("Which app?", ReplyFlags { rearm: true, ..ReplyFlags::default() }));
+    assert!(s.io.conversations.lock().unwrap().is_empty());
+    s.speech_done(1);
+    assert_eq!(*s.io.conversations.lock().unwrap(), [true]);
+    s.stt(done("spotify", "spotify", None));
+    s.answer(text("Playing."));
+    s.speech_done(2);
+    s.advance(3_000);
+    assert_eq!(*s.io.conversations.lock().unwrap(), [true, false]);
+
+    let mut s = S::new(streaming(), keep_everything());
+    s.start(false, false);
+    s.stt(done("let's talk", "let's talk", None));
+    s.answer(flagged("Okay, I'm listening.", ReplyFlags { enter_conversation: true, ..ReplyFlags::default() }));
+    assert_eq!(*s.io.conversations.lock().unwrap(), [true]);
 }

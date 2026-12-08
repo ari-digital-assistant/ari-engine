@@ -25,6 +25,7 @@ use super::{
 };
 use crate::pipeline::LogLevel;
 use crate::stt::{DEFAULT_REWIND_SECONDS, ListenEnded, ListenParams, SttEvent};
+use crate::vote::{Ballot, VoteOutcome, WakeClaim, clarity_db};
 use crate::wake_log::WakeOutcome;
 use crate::wake_phrase::EarlyNameCheck;
 
@@ -58,6 +59,11 @@ pub(crate) const QUIET_LISTEN_LIMIT_MS: i64 = 6_000;
 // the wake log's early-name lines show how soon. The wait is also how long
 // the wake word stays off for a false wake nobody sees.
 pub(crate) const QUIET_NAME_WAIT_MS: i64 = 3_000;
+// How long a wake put to the vote between paired devices listens unseen
+// before it may show itself, however soon it hears the name: long enough for
+// the other devices' claims to arrive, over Bluetooth in up to about 100 ms,
+// and for a device whose wake word fired a little later to claim.
+pub(crate) const VOTE_WAIT_MS: i64 = 400;
 // How long a spoken answer stays on the overlay at minimum, for replies short
 // enough that speech finishes before the user has read them.
 pub(crate) const MIN_RESPONSE_DWELL_MS: i64 = 3_000;
@@ -159,6 +165,13 @@ pub(crate) trait SessionIo {
     fn wake_outcome(&self, outcome: WakeOutcome, hidden: bool);
     fn listen_ended(&self, ended: ListenEnded);
     fn early_name(&self, result: EarlyNameCheck, after_ms: i64, in_time: bool);
+    /// Send this wake's claim to the paired devices in touch: the vote it
+    /// opens, or none when no device is in touch.
+    fn claim_wake(&self, claim: WakeClaim) -> Option<Box<dyn Ballot>>;
+    /// How a wake's vote came out, for the logs.
+    fn vote_decided(&self, outcome: &VoteOutcome);
+    /// Whether a conversation with the user is open, for the paired devices.
+    fn conversation(&self, active: bool);
     fn run(&self, job: Job, tag: Tag);
     fn engine(&self, call: EngineCall, tag: Tag);
     fn capture(&self, dir: PathBuf, capture: Capture);
@@ -168,6 +181,10 @@ pub(crate) trait SessionIo {
 enum Flow {
     /// Reading speech-to-text events.
     Collecting,
+    /// A wake put to the vote waits out [`VOTE_WAIT_MS`] unseen, its
+    /// speech-to-text events held until then. `cold`: the speech model isn't
+    /// loaded, and the cold start waits on the vote.
+    Voting { cold: bool },
     /// A cold start waits for the speech model.
     ColdLoading,
     /// A cold start says "say that again".
@@ -204,6 +221,7 @@ enum AfterSpeech {
 enum TimerKind {
     SilencePoll { watcher: u64 },
     QuietNameWait { generation: u64 },
+    VoteWait,
     ErrorDismiss,
     CorrectionFlash,
     Dwell { cards: bool },
@@ -342,6 +360,16 @@ pub(crate) struct Core {
     // True once a quiet wake's early name check heard the name and showed
     // Ari, before the whole transcript was in. See wake_name_verdict.
     name_heard_early: bool,
+    // The vote this wake was put to with the paired devices in touch, until
+    // it is decided: when the wake would show itself, or sooner if it has
+    // lost already. See reveal.
+    ballot: Option<Box<dyn Ballot>>,
+    // An early name check that came back during the vote's wait, for when
+    // it is up.
+    held_name_check: Option<EarlyNameCheck>,
+    // A conversation with the user is open, as the paired devices were told:
+    // from Ari's first question or "let's talk" until the session ends.
+    conversation: bool,
     // "Let's talk" continuous mode: while true, every turn re-arms the mic
     // (no wake word) until an exit phrase, 30 s of silence, or an error.
     talk_mode: bool,
@@ -402,6 +430,9 @@ impl Core {
             wake_outcome_pending: false,
             hidden: false,
             name_heard_early: false,
+            ballot: None,
+            held_name_check: None,
+            conversation: false,
             talk_mode: false,
             barge_in_active: false,
             speaking: false,
@@ -489,6 +520,7 @@ impl Core {
         match kind {
             TimerKind::SilencePoll { watcher } => self.on_silence_poll(io, watcher),
             TimerKind::QuietNameWait { generation } => self.on_quiet_name_wait(io, generation),
+            TimerKind::VoteWait => self.on_vote_wait(io),
             TimerKind::ErrorDismiss => self.dismiss(io, false),
             TimerKind::CorrectionFlash => self.present(io),
             TimerKind::Dwell { cards } => self.dismiss(io, cards),
@@ -514,6 +546,12 @@ impl Core {
     /// the first partial that holds the name, and turns the wake away unseen
     /// if none has by [`QUIET_NAME_WAIT_MS`]. A cold start opens the overlay
     /// at once, as an ordinary wake.
+    ///
+    /// With paired devices in touch, a quiet wake is put to the vote between
+    /// the devices that heard it, and only the one that wins it shows itself:
+    /// see [`reveal`](Self::reveal). The vote runs inside the time a quiet
+    /// wake listens unseen anyway, and a cold start waits [`VOTE_WAIT_MS`] for
+    /// it.
     pub(crate) fn start(&mut self, io: &dyn SessionIo, verify_wake: bool, quiet: bool) -> bool {
         if self.active {
             io.log(LogLevel::Warn, "VoiceSession.start() called while already active — ignoring");
@@ -535,7 +573,12 @@ impl Core {
         // warm, Preparing when cold.
         let stt = io.stt(self.config.host_transcribes);
         let model_loaded = stt.ready;
-        self.hidden = quiet && verify_wake && model_loaded;
+        if quiet && verify_wake {
+            let clarity = self.wake_preroll.as_deref().map_or(0.0, clarity_db);
+            self.ballot = io.claim_wake(WakeClaim { in_use: io.host().in_use(), clarity_db: clarity });
+        }
+        // A cold start put to the vote stays unseen too until it is decided.
+        self.hidden = quiet && verify_wake && (model_loaded || self.ballot.is_some());
         self.name_heard_early = false;
         if quiet && !self.hidden {
             io.host().reveal();
@@ -551,19 +594,33 @@ impl Core {
             };
             self.start_listening(io, params);
             self.after_arm(io);
-        } else {
+            if self.ballot.is_some() {
+                self.wait_for_vote(io, false);
+            }
+        } else if self.ballot.is_some() {
             let wait = io.host().phrase(Phrase::PleaseWait);
-            self.set_state(io, SessionState::Preparing { message: wait.clone() });
-            self.log_wake_outcome(io, WakeOutcome::ColdStart);
-            // Cold start: acknowledge, wait for the warm-up, then ask the
-            // user to repeat: their words have aged out of the 2 s ring, so
-            // there's nothing to transcribe.
-            let id = self.speech_id();
-            io.host().speak(id, &wait, false);
-            self.flow = Flow::ColdLoading;
-            io.run(Job::LoadSpeechModel, self.tag());
+            self.set_state(io, SessionState::Preparing { message: wait });
+            self.wait_for_vote(io, true);
+        } else {
+            self.cold_start(io);
         }
+        // A paired device in a conversation with the user, or a better claim
+        // already in, ends the wake at once. After the first state, so the
+        // host hears the session end.
+        self.lost_vote(io);
         true
+    }
+
+    /// Acknowledge, wait for the warm-up, then ask the user to repeat: their
+    /// words have aged out of the 2 s ring, so there's nothing to transcribe.
+    fn cold_start(&mut self, io: &dyn SessionIo) {
+        let wait = io.host().phrase(Phrase::PleaseWait);
+        self.set_state(io, SessionState::Preparing { message: wait.clone() });
+        self.log_wake_outcome(io, WakeOutcome::ColdStart);
+        let id = self.speech_id();
+        io.host().speak(id, &wait, false);
+        self.flow = Flow::ColdLoading;
+        io.run(Job::LoadSpeechModel, self.tag());
     }
 
     fn start_listening(&mut self, io: &dyn SessionIo, params: ListenParams) {
@@ -741,7 +798,9 @@ impl Core {
                     // to "Hey Arianna".
                     let result = if name_matched == Some(true) { EarlyNameCheck::Pass } else { EarlyNameCheck::None };
                     io.early_name(result, io.now() - self.armed_at, true);
-                    self.reveal(io);
+                    if !self.reveal(io) {
+                        return;
+                    }
                     self.ready_cue(io);
                 }
                 // While Ari is still answering, its answer stays on the
@@ -763,7 +822,9 @@ impl Core {
                 // A quiet wake shows itself for an error: the failed request
                 // may have been a real one, and silence would read as Ari
                 // ignoring them.
-                self.reveal(io);
+                if !self.reveal(io) {
+                    return;
+                }
                 self.log_wake_outcome(io, WakeOutcome::Error);
                 self.set_state(io, SessionState::Error(SessionError::Stt(error)));
                 self.cancel_watcher();
@@ -882,7 +943,9 @@ impl Core {
         // A quiet wake that heard only "Hey Ari": the user paused for the
         // chime they never got.
         let bare_wake = (self.hidden || self.name_heard_early) && text.trim().is_empty();
-        self.reveal(io);
+        if !self.reveal(io) {
+            return;
+        }
         // An accepted wake is a confirmed true positive: keep the wake moment
         // (the pre-roll) before it is dropped. The whole utterance is the
         // utterance capture's job.
@@ -1203,6 +1266,7 @@ impl Core {
 
         if enter {
             self.talk_mode = true;
+            self.set_conversation(io, true);
             io.engine(EngineCall::SetConversationActive(true), self.tag());
             self.barge_in_active = barge_in_effective(self.config.barge_in_enabled, self.config.echo_canceller);
             if self.barge_in_active {
@@ -1389,6 +1453,7 @@ impl Core {
         self.turn_generation += 1;
         self.armed_generation = self.turn_generation;
         self.awaiting_reply = true;
+        self.set_conversation(io, true);
         // Zero rewind: a follow-up answer comes after the prompt, so there's
         // no pre-roll worth keeping, and a rewind would replay the tail of
         // Ari's question and cue into the recogniser.
@@ -1439,12 +1504,73 @@ impl Core {
 
     fn on_name_checked(&mut self, io: &dyn SessionIo, result: Option<EarlyNameCheck>) {
         let Some(result) = result else { return };
+        if matches!(self.flow, Flow::Voting { .. }) {
+            self.held_name_check = Some(result);
+            return;
+        }
         let Some((generation, asked_at)) = self.early_check.take() else { return };
         let in_time = self.hidden && self.wake_outcome_pending && self.turn_generation == generation;
         io.early_name(result, io.now() - asked_at, in_time);
-        if in_time && result == EarlyNameCheck::Pass {
+        if in_time && result == EarlyNameCheck::Pass && self.reveal(io) {
             self.name_heard_early = true;
-            self.reveal(io);
+        }
+    }
+
+    // ── The wake vote ───────────────────────────────────────────────────
+
+    fn wait_for_vote(&mut self, io: &dyn SessionIo, cold: bool) {
+        self.flow = Flow::Voting { cold };
+        self.schedule(io, VOTE_WAIT_MS, TimerKind::VoteWait);
+    }
+
+    /// The vote's wait is up. A cold start, with no name check to wait for,
+    /// is decided now; a warm wake reads what it heard meanwhile, and its
+    /// vote is decided when it would show itself.
+    fn on_vote_wait(&mut self, io: &dyn SessionIo) {
+        let Flow::Voting { cold } = self.flow else { return };
+        if self.lost_vote(io) {
+            return;
+        }
+        if cold {
+            if self.reveal(io) {
+                self.cold_start(io);
+            }
+            return;
+        }
+        self.flow = Flow::Collecting;
+        if let Some(result) = self.held_name_check.take() {
+            self.on_name_checked(io, Some(result));
+        }
+        self.drain_pending(io);
+    }
+
+    /// Whether this wake has lost its vote already, which ends it. A loss is
+    /// final, as more claims only add rivals; a win isn't, until the wake
+    /// would show itself.
+    fn lost_vote(&mut self, io: &dyn SessionIo) -> bool {
+        let Some(outcome) = self.ballot.as_ref().map(|ballot| ballot.decide()) else { return false };
+        if matches!(outcome, VoteOutcome::Won { .. }) {
+            return false;
+        }
+        self.ballot = None;
+        self.lose_vote(io, &outcome);
+        true
+    }
+
+    /// Another device answers this wake: end it unseen. Not a false wake: the
+    /// user did call Ari.
+    fn lose_vote(&mut self, io: &dyn SessionIo, outcome: &VoteOutcome) {
+        io.vote_decided(outcome);
+        self.end_wake(io, WakeOutcome::LostVote);
+        self.dismiss(io, false);
+    }
+
+    /// Tell the paired devices whether a conversation with the user is open:
+    /// one in a conversation wins every wake vote while it lasts.
+    fn set_conversation(&mut self, io: &dyn SessionIo, active: bool) {
+        if self.conversation != active {
+            self.conversation = active;
+            io.conversation(active);
         }
     }
 
@@ -1460,7 +1586,9 @@ impl Core {
             self.capture_turn(io, turn);
         }
         self.cancel_watcher();
-        self.reveal(io);
+        if !self.reveal(io) {
+            return;
+        }
         self.log_wake_outcome(io, WakeOutcome::Error);
         self.set_state(io, SessionState::Error(SessionError::Failed(message.to_string())));
         self.show_error_then_dismiss(io);
@@ -1479,13 +1607,25 @@ impl Core {
         true
     }
 
-    /// Show a quiet wake.
-    fn reveal(&mut self, io: &dyn SessionIo) {
+    /// Show a quiet wake, deciding its vote first if it was put to one.
+    /// False when it lost: the wake has ended, unseen, for the device that
+    /// won to answer.
+    #[must_use]
+    fn reveal(&mut self, io: &dyn SessionIo) -> bool {
         if !self.hidden {
-            return;
+            return true;
+        }
+        if let Some(ballot) = self.ballot.take() {
+            let outcome = ballot.decide();
+            if matches!(outcome, VoteOutcome::Lost { .. }) {
+                self.lose_vote(io, &outcome);
+                return false;
+            }
+            io.vote_decided(&outcome);
         }
         self.hidden = false;
         io.host().reveal();
+        true
     }
 
     /// End the wake and, if it was a false one the user saw, count it
@@ -1768,6 +1908,9 @@ impl Core {
         self.log_wake_outcome(io, WakeOutcome::Dismissed);
         self.hidden = false;
         self.name_heard_early = false;
+        self.ballot = None;
+        self.held_name_check = None;
+        self.set_conversation(io, false);
         // Supersede any turn in flight, so a final that decodes after this
         // can't fire a phantom turn.
         self.turn_generation += 1;

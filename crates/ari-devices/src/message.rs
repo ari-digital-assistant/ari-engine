@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::bytes::key;
 use crate::device::Member;
+use crate::vote::Claim;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "body", rename_all = "kebab-case")]
 pub enum Message {
     /// The latest record of a member: one just paired, renamed or removed.
@@ -24,4 +25,32 @@ pub enum Message {
     /// session: the other member moves the session to the network if it can
     /// reach one of them, as an idle Bluetooth connection costs more battery.
     Addresses(Vec<SocketAddr>),
+    /// A claim to the wake the sender just heard, for the wake vote.
+    Wake(Claim),
+    /// Whether the sender's voice session is in a conversation with the
+    /// user, which wins it every wake vote while it lasts.
+    Conversation { active: bool },
+    /// A message from a later Ari that this one doesn't know: passed over,
+    /// rather than ending the session. Never sent.
+    #[serde(skip)]
+    Unknown,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wake_claim_goes_and_comes_back() {
+        let wake = Message::Wake(Claim {
+            in_use: true,
+            clarity: 17.5,
+        });
+        let json = serde_json::to_string(&wake).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"wake","body":{"in_use":true,"clarity":17.5}}"#
+        );
+        assert_eq!(serde_json::from_str::<Message>(&json).unwrap(), wake);
+    }
 }

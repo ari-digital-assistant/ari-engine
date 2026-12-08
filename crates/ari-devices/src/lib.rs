@@ -14,6 +14,7 @@ mod message;
 mod net;
 mod session;
 mod shortcode;
+pub mod vote;
 
 pub use device::{Answer, Device, DeviceId, INVITE_MS, Kind, Member, Outgoing, Paired};
 pub use invite::Invite;

@@ -150,7 +150,9 @@ impl Host for ForeignDevicesHost {
 /// remove block on the network: make them off the main thread.
 #[derive(uniffi::Object)]
 pub struct FfiDevices {
-    network: Network,
+    /// Shared with the voice pipeline's wake vote
+    /// ([`FfiVoicePipeline::attach_vote`](crate::voice_pipeline::FfiVoicePipeline::attach_vote)).
+    pub(crate) network: Arc<Network>,
 }
 
 #[uniffi::export]
@@ -173,7 +175,9 @@ impl FfiDevices {
             }
         };
         let network = Network::start(device, Arc::new(ForeignDevicesHost(host)), true)?;
-        Ok(Arc::new(Self { network }))
+        Ok(Arc::new(Self {
+            network: Arc::new(network),
+        }))
     }
 
     pub fn name(&self) -> String {

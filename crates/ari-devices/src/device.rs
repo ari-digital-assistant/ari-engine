@@ -150,7 +150,7 @@ struct PendingCode {
 }
 
 /// A message for one member, to send over a session with it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Outgoing {
     pub to: DeviceId,
     pub message: Message,
@@ -524,8 +524,12 @@ impl Device {
                 Ok(true)
             }
             Message::BeaconKey { .. } => Ok(false),
-            // Where a session runs is the network's business, not the group's.
-            Message::Addresses(_) => Ok(false),
+            // Where a session runs, and the wake vote, are the network's
+            // business, not the group's.
+            Message::Addresses(_)
+            | Message::Wake(_)
+            | Message::Conversation { .. }
+            | Message::Unknown => Ok(false),
         }
     }
 
@@ -912,6 +916,15 @@ mod tests {
         let mut tampered = on_phone.seal(&message).unwrap();
         tampered[5] ^= 1;
         assert!(matches!(on_laptop.open(&tampered), Err(Error::Frame(_))));
+    }
+
+    #[test]
+    fn a_message_from_a_later_ari_is_passed_over() {
+        let (mut laptop, phone) = laptop_and_phone();
+        let (mut on_phone, mut on_laptop) = session(&phone, &mut laptop);
+        let later = br#"{"type":"handoff","body":{"turn":"what time is it"}}"#;
+        let frame = on_phone.seal_plain(later).unwrap();
+        assert_eq!(on_laptop.open(&frame).unwrap(), Message::Unknown);
     }
 
     #[test]

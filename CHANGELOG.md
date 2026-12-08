@@ -50,6 +50,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   session opens and whenever they change (`Message::Addresses`). Network sessions send
   TCP keepalive probes, so a device that drops off the network is noticed within about a
   minute and a half and looked for, over Bluetooth too.
+- The wake vote (`docs/superpowers/specs/2026-12-08-wake-vote-design.md`): when paired
+  devices hear "Hey Ari" together, only one answers. A quiet wake with a paired device in
+  touch sends its claim (`Message::Wake`): whether the user is using the device
+  (`SessionHost::in_use`, false unless the frontend says) and how far the wake stood
+  above the device's own background (`ari_voice::vote::clarity_db`). A device in use
+  wins, then the clearest, and within 2 dB the lower id. The wake listens unseen for at
+  least 400 ms, and decides when it would show itself; one that loses ends unseen as
+  `WakeOutcome::LostVote`, which isn't a false wake, and the wake log records each vote.
+  A device whose session is in a conversation with the user (`Message::Conversation`)
+  wins every vote while it lasts. `ari-runtime::vote::PairedVote` joins the session to
+  the network: a frontend passes it to `VoicePipeline::attach_vote`.
+- A message from a later version of Ari that a paired device doesn't know is passed over,
+  rather than ending the session.
 - The sensitivity tuner's measuring, moved from ari-android's `SensitivityTuner.kt`:
   `ari_voice::tuning` holds the schedule a session is recorded on, the order of its takes
   (the wake phrase and a decoy in turn) and `score`, which finds each take's threshold by

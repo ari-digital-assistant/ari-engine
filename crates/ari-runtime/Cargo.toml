@@ -9,6 +9,7 @@ llm = ["ari-engine/llm", "dep:ari-llm"]
 
 [dependencies]
 ari-core = { path = "../ari-core" }
+ari-devices = { path = "../ari-devices" }
 ari-engine = { path = "../ari-engine" }
 ari-llm = { path = "../ari-llm", optional = true }
 ari-skills = { path = "../ari-skills" }

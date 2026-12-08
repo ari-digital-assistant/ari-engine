@@ -17,6 +17,7 @@ use crate::ring::{AudioRing, RING_CAPACITY_SAMPLES};
 use crate::speech_check::{SPEECH_CHECK_BUFFER_SAMPLES, SPEECH_CHECK_TAIL_SAMPLES, SpeechCheckPacing, SpeechGate};
 use crate::session::runner::{EngineSlot, SessionRunner};
 use crate::stt::{Stt, SttEvent};
+use crate::vote::WakeVote;
 use crate::wake_log::{ALIVE_INTERVAL_MS, WakeLog, model_fingerprint};
 use crate::wake_model::{WakeSensitivity, WakeWordModel};
 
@@ -129,6 +130,7 @@ pub struct VoicePipeline {
     pub(crate) stt: Stt,
     session: Mutex<Option<SessionRunner>>,
     pub(crate) engine: Arc<EngineSlot>,
+    vote: Mutex<Option<Arc<dyn WakeVote>>>,
 }
 
 static LIVE: OnceLock<Mutex<Weak<VoicePipeline>>> = OnceLock::new();
@@ -172,6 +174,7 @@ impl VoicePipeline {
             stt: Stt::default(),
             session: Mutex::new(None),
             engine: Arc::default(),
+            vote: Mutex::new(None),
         });
         *live() = Arc::downgrade(&pipeline);
         pipeline
@@ -191,6 +194,15 @@ impl VoicePipeline {
 
     pub(crate) fn host(&self) -> &Arc<dyn VoiceHost> {
         &self.host
+    }
+
+    /// The paired devices a wake is put to the vote with, while they run.
+    pub fn attach_vote(&self, vote: Option<Arc<dyn WakeVote>>) {
+        *self.vote.lock().unwrap_or_else(|e| e.into_inner()) = vote;
+    }
+
+    pub(crate) fn vote(&self) -> Option<Arc<dyn WakeVote>> {
+        self.vote.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub(crate) fn session(&self) -> MutexGuard<'_, Option<SessionRunner>> {

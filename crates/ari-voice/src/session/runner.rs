@@ -22,6 +22,7 @@ use super::intercept::intercept;
 use super::{AnswerSink, SessionConfig, SessionHost, TurnEngine};
 use crate::pipeline::{LogLevel, VoicePipeline};
 use crate::stt::{ListenEnded, ListenParams, SttEvent};
+use crate::vote::{Ballot, VoteOutcome, WakeClaim};
 use crate::wake_log::WakeOutcome;
 use crate::stt::SttError;
 use crate::wake_phrase::{EarlyNameCheck, match_wake_phrase, streaming_partial, wake_verdict};
@@ -198,6 +199,28 @@ impl SessionIo for RunnerIo {
     fn early_name(&self, result: EarlyNameCheck, after_ms: i64, in_time: bool) {
         if let Some(p) = self.pipeline() {
             p.wake_log().early_name_check(result.slug(), after_ms, in_time);
+        }
+    }
+
+    fn claim_wake(&self, claim: WakeClaim) -> Option<Box<dyn Ballot>> {
+        self.pipeline()?.vote()?.claim(claim)
+    }
+
+    fn vote_decided(&self, outcome: &VoteOutcome) {
+        let Some(p) = self.pipeline() else { return };
+        p.wake_log().vote(outcome);
+        let said = match outcome {
+            VoteOutcome::Won { rivals: 1 } => "Won the wake vote over 1 other claim".to_string(),
+            VoteOutcome::Won { rivals } => format!("Won the wake vote over {rivals} other claims"),
+            VoteOutcome::Lost { to, conversation: true } => format!("Lost the wake vote: the {to} is in a conversation"),
+            VoteOutcome::Lost { to, .. } => format!("Lost the wake vote to the {to}"),
+        };
+        p.host().log(LogLevel::Info, &said);
+    }
+
+    fn conversation(&self, active: bool) {
+        if let Some(vote) = self.pipeline().and_then(|p| p.vote()) {
+            vote.conversation(active);
         }
     }
 

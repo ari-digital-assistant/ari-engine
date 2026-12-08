@@ -23,6 +23,7 @@ use ari_voice::session::{AnswerSink, EngineReply, ReplyFlags, TurnEngine};
 pub mod assistants;
 pub mod settings;
 pub mod skills;
+pub mod vote;
 
 /// The [`LoadOptions`] for a frontend granting `host_capabilities`, with
 /// skills' `storage_kv` files under `storage_dir`. Every install and every

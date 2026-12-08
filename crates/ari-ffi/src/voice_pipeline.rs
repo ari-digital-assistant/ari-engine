@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ari_runtime::vote::PairedVote;
 use ari_voice::cloud_stt::{CloudSttFailure, CloudSttService};
 use ari_voice::detector::{OWW_EMBEDDING_FILE, OWW_MELSPECTROGRAM_FILE, WakeDetector};
 use ari_voice::pipeline::{self, LogLevel, VoiceHost, VoicePipeline, WakeConfig};
@@ -24,6 +25,7 @@ use ari_voice::wake_log::{WakeLog, WakeOutcome};
 use ari_voice::tuning::{self, SessionTake, TakeKind};
 use ari_voice::wake_model::WakeWordModel;
 
+use crate::devices::FfiDevices;
 use crate::voice::{FfiCloudSttService, FfiOperatingPoint, FfiTunedSession, FfiWakeSensitivity, FfiWakeWordModel};
 use crate::{AriEngine, FfiLogLevel};
 
@@ -373,6 +375,12 @@ impl FfiVoicePipeline {
         self.inner.attach_engine(engine.runtime.clone());
     }
 
+    /// Put this phone's wakes to the vote with the paired devices in touch,
+    /// once they've started.
+    pub fn attach_vote(&self, devices: Arc<FfiDevices>) {
+        self.inner.attach_vote(Some(Arc::new(PairedVote::new(&devices.network))));
+    }
+
     /// The settings the session acts on. Again whenever one changes.
     pub fn configure_session(&self, config: FfiSessionConfig) {
         self.inner.configure_session(config.into());
@@ -665,6 +673,9 @@ pub trait FfiSessionHost: Send + Sync {
     fn turn_logged(&self, turn: FfiLoggedTurn);
     fn facts_changed(&self);
     fn false_wake(&self);
+    /// Whether the user is using the phone: its screen on and unlocked.
+    /// Asked as a wake is claimed in the wake vote.
+    fn in_use(&self) -> bool;
     fn dictated(&self, text: String);
     /// The engine finished a call.
     fn engine_turn_finished(&self);
@@ -741,6 +752,9 @@ impl SessionHost for ForeignSessionHost {
     }
     fn false_wake(&self) {
         self.0.false_wake();
+    }
+    fn in_use(&self) -> bool {
+        self.0.in_use()
     }
     fn dictated(&self, text: &str) {
         self.0.dictated(text.to_string());

@@ -161,6 +161,7 @@ name = "ari-runtime"
 version = "0.1.0"
 dependencies = [
  "ari-core",
+ "ari-devices",
  "ari-engine",
  "ari-llm",
  "ari-skill-loader",

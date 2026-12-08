@@ -34,6 +34,7 @@ use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use crate::bytes::{self, from_hex, hex};
 use crate::device::INVITE_MS;
 use crate::link::{Incoming, Link, Wire};
+use crate::vote::{Ballot, Claim, Claims};
 use crate::{Answer, Device, DeviceId, Error, Invite, Member, Message, Outgoing, Paired, Session};
 
 const SERVICE: &str = "_ari._tcp.local.";
@@ -123,6 +124,12 @@ struct Inner {
     /// This device's addresses on the network, as last told to members on
     /// Bluetooth sessions.
     addresses: Mutex<Vec<SocketAddr>>,
+    /// The members' claims to wakes, for this device's wake votes.
+    claims: Arc<Mutex<Claims>>,
+    /// Whether this device's voice session is in a conversation with the
+    /// user, and the members that said theirs is.
+    conversation: AtomicBool,
+    talking: Mutex<HashSet<DeviceId>>,
     /// The reasons multicast is needed now; the host hears when there come
     /// to be some, and when there are none left.
     listening: Mutex<u32>,
@@ -235,6 +242,9 @@ impl Network {
                 wait: FIRST_WAIT,
             }),
             addresses: Mutex::new(local_addresses(port)),
+            claims: Arc::default(),
+            conversation: AtomicBool::new(false),
+            talking: Mutex::default(),
             listening: Mutex::new(0),
             mdns,
             bluetooth: Bluetooth::default(),
@@ -462,6 +472,70 @@ impl Network {
         self.inner.send(outgoing);
         self.inner.peers.lock().expect("peers").remove(&id);
         Ok(())
+    }
+
+    /// The wake word fired here: send `claim` to the members in touch, and
+    /// the vote it opens. None when no member is in touch: there's no vote,
+    /// and this device answers. While a member is in a conversation with the
+    /// user, it wins the vote before it starts, and no claim is sent.
+    pub fn claim_wake(&self, claim: Claim) -> Option<Ballot> {
+        let woke = Instant::now();
+        let peers: Vec<(DeviceId, Arc<Peer>)> = self
+            .inner
+            .peers
+            .lock()
+            .expect("peers")
+            .iter()
+            .map(|(id, peer)| (*id, peer.clone()))
+            .collect();
+        if peers.is_empty() {
+            return None;
+        }
+        let busy = {
+            let talking = self.inner.talking.lock().expect("talking");
+            peers
+                .iter()
+                .map(|(id, _)| *id)
+                .filter(|id| talking.contains(id))
+                .min()
+        };
+        if busy.is_none() {
+            for (id, peer) in &peers {
+                if let Err(error) = peer.send(&Message::Wake(claim)) {
+                    self.inner
+                        .host
+                        .log(&format!("couldn't send {id} a wake claim: {error}"));
+                }
+            }
+        }
+        let me = self.inner.device().id();
+        Some(Ballot::new(
+            self.inner.claims.clone(),
+            me,
+            claim,
+            woke,
+            busy,
+        ))
+    }
+
+    /// Whether this device's voice session is in a conversation with the
+    /// user, told to the members in touch now and to each one as its session
+    /// opens.
+    pub fn set_conversation(&self, active: bool) {
+        if self.inner.conversation.swap(active, Ordering::Relaxed) == active {
+            return;
+        }
+        let peers: Vec<Arc<Peer>> = self
+            .inner
+            .peers
+            .lock()
+            .expect("peers")
+            .values()
+            .cloned()
+            .collect();
+        for peer in peers {
+            let _ = peer.send(&Message::Conversation { active });
+        }
     }
 
     /// Member `id` was found at `address`: open a session unless one's open.
@@ -862,6 +936,8 @@ impl Inner {
         if bluetooth && !addresses.is_empty() {
             peer.send(&Message::Addresses(addresses))?;
         }
+        let active = self.conversation.load(Ordering::Relaxed);
+        peer.send(&Message::Conversation { active })?;
         let weak = Arc::downgrade(self);
         spawn("AriDevicesPeer", weak, move |weak| {
             read_peer(weak, id, peer, incoming)
@@ -889,9 +965,27 @@ impl Inner {
     }
 
     fn receive(self: &Arc<Self>, from: DeviceId, message: Message) {
-        if let Message::Addresses(addresses) = message {
-            self.move_to_network(from, addresses);
-            return;
+        match message {
+            Message::Addresses(addresses) => {
+                self.move_to_network(from, addresses);
+                return;
+            }
+            Message::Wake(claim) => {
+                let now = Instant::now();
+                self.claims.lock().expect("claims").heard(from, claim, now);
+                return;
+            }
+            Message::Conversation { active } => {
+                let mut talking = self.talking.lock().expect("talking");
+                if active {
+                    talking.insert(from);
+                } else {
+                    talking.remove(&from);
+                }
+                return;
+            }
+            Message::Unknown => return,
+            Message::Member(_) | Message::BeaconKey { .. } => {}
         }
         let changed = self.device().receive(from, message);
         match changed {
@@ -1158,6 +1252,9 @@ fn read_peer(weak: Weak<Inner>, id: DeviceId, peer: Arc<Peer>, mut incoming: Box
                 let mut peers = inner.peers.lock().expect("peers");
                 if peers.get(&id).is_some_and(|p| Arc::ptr_eq(p, &peer)) {
                     peers.remove(&id);
+                    drop(peers);
+                    // Out of touch, it's no longer in a conversation here.
+                    inner.talking.lock().expect("talking").remove(&id);
                 }
                 return;
             }
@@ -1299,6 +1396,7 @@ mod tests {
 
     use super::*;
     use crate::Kind;
+    use crate::vote::Outcome;
 
     #[derive(Default)]
     struct Recorder {
@@ -1428,6 +1526,84 @@ mod tests {
         assert!(eventually(|| names(&phone).is_empty()));
         let kept = phone_host.kept.lock().unwrap().clone().unwrap();
         assert!(Device::restore(&kept).unwrap().paired().is_empty());
+    }
+
+    /// Paired, and a session open between them.
+    fn in_touch() -> ((Network, Arc<Recorder>), (Network, Arc<Recorder>)) {
+        let ((laptop, laptop_host), (phone, phone_host)) = paired();
+        assert!(eventually(
+            || phone.connected() == [id(&laptop)] && laptop.connected() == [id(&phone)]
+        ));
+        ((laptop, laptop_host), (phone, phone_host))
+    }
+
+    fn claim(clarity: f32) -> Claim {
+        Claim {
+            in_use: false,
+            clarity,
+        }
+    }
+
+    #[test]
+    fn members_in_touch_vote_on_a_wake_and_agree() {
+        let ((laptop, _), (phone, _)) = in_touch();
+        let on_laptop = laptop.claim_wake(claim(8.0)).unwrap();
+        let on_phone = phone.claim_wake(claim(20.0)).unwrap();
+        assert!(eventually(|| on_laptop.decide()
+            == Outcome::Lost {
+                to: id(&phone),
+                conversation: false
+            }));
+        assert!(eventually(
+            || on_phone.decide() == Outcome::Won { rivals: 1 }
+        ));
+    }
+
+    #[test]
+    fn a_device_with_no_member_in_touch_has_no_vote() {
+        let (alone, _) = network("Laptop", Kind::Computer);
+        assert!(alone.claim_wake(claim(8.0)).is_none());
+
+        let ((laptop, _), (phone, _)) = in_touch();
+        drop(phone);
+        assert!(eventually(|| laptop.connected().is_empty()));
+        assert!(laptop.claim_wake(claim(8.0)).is_none());
+    }
+
+    #[test]
+    fn a_member_in_a_conversation_wins_every_vote_while_it_lasts() {
+        let ((laptop, _), (phone, _)) = in_touch();
+        let busy = Outcome::Lost {
+            to: id(&phone),
+            conversation: true,
+        };
+        phone.set_conversation(true);
+        assert!(eventually(|| laptop
+            .claim_wake(claim(40.0))
+            .is_some_and(|ballot| ballot.decide() == busy)));
+        phone.set_conversation(false);
+        assert!(eventually(|| laptop.claim_wake(claim(40.0)).is_some_and(
+            |ballot| ballot.decide() == Outcome::Won { rivals: 0 }
+        )));
+    }
+
+    #[test]
+    fn a_member_coming_into_touch_hears_of_a_conversation_under_way() {
+        let ((laptop, laptop_host), (phone, _)) = in_touch();
+        let kept = laptop_host.kept.lock().unwrap().clone().unwrap();
+        drop(laptop);
+        assert!(eventually(|| phone.connected().is_empty()));
+        phone.set_conversation(true);
+
+        let laptop = Network::start(Device::restore(&kept).unwrap(), laptop_host, false).unwrap();
+        phone.found(id(&laptop), here(&laptop));
+        let busy = Outcome::Lost {
+            to: id(&phone),
+            conversation: true,
+        };
+        assert!(eventually(|| laptop
+            .claim_wake(claim(40.0))
+            .is_some_and(|ballot| ballot.decide() == busy)));
     }
 
     #[test]

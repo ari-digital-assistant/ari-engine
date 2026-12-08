@@ -25,6 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{Local, Offset, TimeZone};
 use sha2::{Digest, Sha256};
 
+use crate::vote::VoteOutcome;
 use crate::wake_model::{OperatingPoint, WakeSensitivity, WakeWordModel};
 
 /// How a wake the user could see ended.
@@ -51,11 +52,13 @@ pub enum WakeOutcome {
     ColdStart,
     /// The overlay could not be opened at all.
     NotShown,
+    /// Another paired device heard it too and won the vote to answer it.
+    LostVote,
 }
 
 impl WakeOutcome {
     /// Declaration order, which is the order a summary lists them in.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Accepted,
         Self::Rejected,
         Self::NoSpeech,
@@ -64,6 +67,7 @@ impl WakeOutcome {
         Self::Dismissed,
         Self::ColdStart,
         Self::NotShown,
+        Self::LostVote,
     ];
 
     pub fn slug(self) -> &'static str {
@@ -76,6 +80,7 @@ impl WakeOutcome {
             Self::Dismissed => "dismissed",
             Self::ColdStart => "cold-start",
             Self::NotShown => "not-shown",
+            Self::LostVote => "lost-vote",
         }
     }
 
@@ -98,6 +103,7 @@ pub const LOG_PASSED_AFTER_DROP: &str = "passed-after-drop";
 pub const LOG_CHECK_FAILED: &str = "speech-check-failed";
 pub const LOG_LISTEN_END: &str = "listen-end";
 pub const LOG_EARLY_NAME: &str = "early-name";
+pub const LOG_VOTE: &str = "vote";
 
 /// How often a listening capture loop writes [`LOG_ALIVE`].
 pub const ALIVE_INTERVAL_MS: i64 = 15 * 60 * 1000;
@@ -543,6 +549,22 @@ impl WakeLog {
             self.record(LOG_EARLY_NAME, &[result, &after]);
         } else {
             self.record(LOG_EARLY_NAME, &[result, &after, "late"]);
+        }
+    }
+
+    /// How a wake's vote between paired devices came out.
+    pub fn vote(&self, outcome: &VoteOutcome) {
+        match outcome {
+            VoteOutcome::Won { rivals } => self.record(LOG_VOTE, &["won", &rivals.to_string()]),
+            VoteOutcome::Lost { to, conversation } => {
+                // One word: the line's words are split on spaces.
+                let to = to.replace(char::is_whitespace, "-");
+                if *conversation {
+                    self.record(LOG_VOTE, &["lost", &to, "conversation"]);
+                } else {
+                    self.record(LOG_VOTE, &["lost", &to]);
+                }
+            }
         }
     }
 

@@ -212,26 +212,32 @@ impl Session {
     /// `message` as one frame for the other member.
     pub fn seal(&mut self, message: &Message) -> Result<Vec<u8>, Error> {
         let plain = serde_json::to_vec(message).expect("a message serialises");
+        self.seal_plain(&plain)
+    }
+
+    pub(crate) fn seal_plain(&mut self, plain: &[u8]) -> Result<Vec<u8>, Error> {
         if plain.len() + TAG > MAX_FRAME {
             return Err(Error::TooLarge);
         }
         let mut frame = vec![0; plain.len() + TAG];
         let n = self
             .transport
-            .write_message(&plain, &mut frame)
+            .write_message(plain, &mut frame)
             .map_err(|error| Error::Frame(error.to_string()))?;
         frame.truncate(n);
         Ok(frame)
     }
 
-    /// The message in a frame the other member sealed.
+    /// The message in a frame the other member sealed. One this version
+    /// of Ari doesn't know, from a later one, is [`Message::Unknown`], to be
+    /// passed over rather than end the session.
     pub fn open(&mut self, frame: &[u8]) -> Result<Message, Error> {
         let mut plain = vec![0; frame.len()];
         let n = self
             .transport
             .read_message(frame, &mut plain)
             .map_err(|error| Error::Frame(error.to_string()))?;
-        serde_json::from_slice(&plain[..n]).map_err(|error| Error::Frame(error.to_string()))
+        Ok(serde_json::from_slice(&plain[..n]).unwrap_or(Message::Unknown))
     }
 }
 
