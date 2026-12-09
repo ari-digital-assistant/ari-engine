@@ -11,6 +11,7 @@ use crate::bytes::{key, optional_key, random};
 use crate::message::Message;
 use crate::session::{self, Connecting, Hello, Opening, Reply, Scanning, Session};
 use crate::shortcode::{self, Typing};
+use crate::standby::Standby;
 use crate::{Error, Invite};
 
 /// How long a pairing code works for, in milliseconds.
@@ -40,6 +41,22 @@ impl fmt::Display for DeviceId {
 impl fmt::Debug for DeviceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
+    }
+}
+
+/// As hex, so a map keyed by it is kept as a JSON object.
+impl Serialize for DeviceId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for DeviceId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        crate::bytes::from_hex(&text)
+            .map(Self)
+            .ok_or_else(|| serde::de::Error::custom("not a device id"))
     }
 }
 
@@ -135,6 +152,8 @@ struct State {
     /// a restart the others find it where it was without looking.
     #[serde(default)]
     port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Standby::is_empty")]
+    standby: Standby,
 }
 
 /// A pairing code on show, or the secret a typed short code came to.
@@ -199,6 +218,7 @@ impl Device {
                 kind,
                 group: None,
                 port: None,
+                standby: Standby::default(),
             },
             invite: None,
             code: None,
@@ -235,6 +255,11 @@ impl Device {
 
     pub fn kind(&self) -> Kind {
         self.state.kind
+    }
+
+    /// The alarms and timers on standby, kept with the rest of the state.
+    pub(crate) fn standby(&mut self) -> &mut Standby {
+        &mut self.state.standby
     }
 
     /// Where this device last listened on the local network.
@@ -528,13 +553,20 @@ impl Device {
                 Ok(true)
             }
             Message::BeaconKey { .. } => Ok(false),
-            // Where a session runs, the wake vote and handoffs are the
-            // network's business, not the group's.
+            // Where a session runs, the wake vote, handoffs and alarms on
+            // standby are the network's business, not the group's.
             Message::Addresses(_)
             | Message::Wake(_)
             | Message::Conversation { .. }
             | Message::Handoff { .. }
             | Message::HandedOff { .. }
+            | Message::Standby { .. }
+            | Message::StandingBy { .. }
+            | Message::Check { .. }
+            | Message::Ring { .. }
+            | Message::Taken { .. }
+            | Message::Away
+            | Message::Cancel { .. }
             | Message::Unknown => Ok(false),
         }
     }

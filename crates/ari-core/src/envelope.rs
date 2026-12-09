@@ -78,6 +78,10 @@ pub struct Card {
     /// The `on_cancel` envelope as raw JSON, parsed when the card is
     /// cancelled: a skill can put any primitive in it.
     pub on_cancel: Option<String>,
+    /// An utterance that takes the card over on another of the user's
+    /// devices: run there through the same skill alone, which answers with
+    /// the card as its own.
+    pub adopt: Option<String>,
     pub stat: Option<Stat>,
     pub list: Option<ListCard>,
 }
@@ -461,6 +465,7 @@ fn card(o: &Map<String, Value>, skill_id: &str) -> Option<Card> {
             dismiss_notifications: strings(c, "dismiss_notifications"),
         }),
         on_cancel: object(o, "on_cancel").map(|c| Value::Object(c.clone()).to_string()),
+        adopt: string(o, "adopt"),
         stat: object(o, "stat").and_then(|s| {
             Some(Stat {
                 headline: string(s, "headline")?,

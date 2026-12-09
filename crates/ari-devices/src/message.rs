@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::bytes::key;
 use crate::device::Member;
 use crate::handoff::Exchange;
+use crate::standby::Item;
 use crate::vote::Claim;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +44,37 @@ pub enum Message {
     HandedOff {
         id: u64,
     },
+    /// A computer's alarms and timers on standby on the receiving phone,
+    /// replacing the last list. The phone answers [`Message::StandingBy`].
+    Standby {
+        items: Vec<Item>,
+    },
+    /// The ids a phone now holds on standby from the receiving computer.
+    StandingBy {
+        ids: Vec<String>,
+    },
+    /// A phone asking, shortly before these items are due, whether the
+    /// receiving computer is still there to ring them: it answers
+    /// [`Message::Standby`].
+    Check {
+        ids: Vec<String>,
+    },
+    /// A computer asking the receiving phone to ring this item now. The
+    /// phone answers [`Message::Taken`].
+    Ring {
+        id: String,
+    },
+    /// The items a phone has taken over from the receiving computer.
+    Taken {
+        ids: Vec<String>,
+    },
+    /// A computer about to sleep: the receiving phone takes over what it
+    /// holds from it, and answers [`Message::Taken`].
+    Away,
+    /// A timer that moved, cancelled on the sender's side.
+    Cancel {
+        id: String,
+    },
     /// A message from a later Ari that this one doesn't know: passed over,
     /// rather than ending the session. Never sent.
     #[serde(skip)]
@@ -65,5 +97,15 @@ mod tests {
             r#"{"type":"wake","body":{"in_use":true,"clarity":17.5}}"#
         );
         assert_eq!(serde_json::from_str::<Message>(&json).unwrap(), wake);
+    }
+
+    #[test]
+    fn a_computer_going_away_says_only_that() {
+        let json = serde_json::to_string(&Message::Away).unwrap();
+        assert_eq!(json, r#"{"type":"away"}"#);
+        assert_eq!(
+            serde_json::from_str::<Message>(&json).unwrap(),
+            Message::Away
+        );
     }
 }

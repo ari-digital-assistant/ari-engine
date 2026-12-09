@@ -1487,6 +1487,24 @@ impl Engine {
         self.skills.iter().find(|s| s.id() == skill_id).map(Arc::clone)
     }
 
+    /// Run a card's `adopt` utterance through skill `skill_id` alone, taking
+    /// over a card from another device: never the router, so a skill that
+    /// doesn't know the utterance can't pass it to the assistant. The
+    /// envelope it answers with, held to its declared capabilities.
+    pub fn adopt_card(&self, skill_id: &str, utterance: &str) -> Option<serde_json::Value> {
+        let skill = self.skill_by_id(skill_id)?;
+        let normalized = normalize_input(utterance, &self.ctx.locale);
+        let ctx = SkillContext {
+            raw_input: utterance.to_string(),
+            ..self.ctx.clone()
+        };
+        let Response::Action(mut action) = skill.execute(&normalized, &ctx) else {
+            return None;
+        };
+        clamp_undeclared_critical_alerts(&mut action, skill.has_capability(CRITICAL_ALERT_CAP));
+        Some(action)
+    }
+
     /// Settings-time invocation: route to a loaded skill by id and run its
     /// `settings_query`. Returns an error result if the skill isn't loaded.
     pub fn query_skill_setting(
@@ -4918,6 +4936,27 @@ mod tests {
         fn execute(&self, _input: &str, _ctx: &SkillContext) -> Response {
             Response::Action(self.action.clone())
         }
+    }
+
+    #[test]
+    fn adopting_a_card_asks_its_own_skill_alone_and_holds_it_to_its_capabilities() {
+        let mut engine = Engine::new();
+        engine.register_skill(Box::new(CapableAlertSkill {
+            id: "dev.heyari.timer",
+            action: critical_takeover_envelope(),
+        }));
+        engine.register_skill(Box::new(ActionSkill {
+            id: "other",
+            action: critical_takeover_envelope(),
+        }));
+
+        let adopted = engine.adopt_card("dev.heyari.timer", "aritimeradopt t_1 600000 0").unwrap();
+        assert_eq!(adopted, critical_takeover_envelope());
+        // A skill without the capability can't take a card over as a takeover.
+        let clamped = engine.adopt_card("other", "aritimeradopt t_1 600000 0").unwrap();
+        assert_eq!(clamped["alerts"][0]["urgency"], "high");
+        // Nothing else answers for a skill that isn't here.
+        assert_eq!(engine.adopt_card("dev.heyari.missing", "aritimeradopt t_1 600000 0"), None);
     }
 
     fn critical_takeover_envelope() -> serde_json::Value {

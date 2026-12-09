@@ -35,8 +35,11 @@ use crate::bytes::{self, from_hex, hex};
 use crate::device::INVITE_MS;
 use crate::handoff::{Exchange, HandoffError};
 use crate::link::{Incoming, Link, Wire};
+use crate::standby::{self, Due, Item, ItemKind, Moved, Ringer};
 use crate::vote::{Ballot, Claim, Claims};
-use crate::{Answer, Device, DeviceId, Error, Invite, Member, Message, Outgoing, Paired, Session};
+use crate::{
+    Answer, Device, DeviceId, Error, Invite, Kind, Member, Message, Outgoing, Paired, Session,
+};
 
 const SERVICE: &str = "_ari._tcp.local.";
 const PAIRING: &str = "_ari-pair._tcp.local.";
@@ -69,6 +72,37 @@ const LONGEST_WAIT: Duration = Duration::from_secs(300);
 /// How long a handoff waits for the member to say it has it: a long
 /// conversation takes a few seconds over Bluetooth.
 const HANDOFF_WAIT: Duration = Duration::from_secs(10);
+/// How long a phone waits for its computer to answer a check, and a computer
+/// for its phone to take over an item it asked it to ring.
+const STANDBY_WAIT: Duration = Duration::from_secs(10);
+/// How long a computer about to sleep waits for its phones to take over.
+const AWAY_WAIT: Duration = Duration::from_secs(3);
+/// How long before an item is due a phone checks that its computer is
+/// there, and the computer listens for the phone over Bluetooth.
+const AHEAD_MS: i64 = 60_000;
+/// How long a phone waits, after losing touch with a computer, before taking
+/// over: a session moving between Bluetooth and the network can end a
+/// moment before the next one opens.
+const LOST_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(15)
+};
+/// An item decided this long after it was due came while the computer was
+/// asleep or stalled: a phone holding it has taken it over or will now, so
+/// someone at the computer or the phone being near doesn't keep it there.
+const LATE_MS: i64 = 5_000;
+/// A phone heard over Bluetooth this recently is near.
+const NEAR: Duration = Duration::from_secs(90);
+/// How long a computer listens for its phone, when one is due and it hasn't
+/// heard it lately.
+const LISTEN_FOR_NEAR: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(5)
+};
+/// How long after it was due an item on standby is forgotten.
+const FORGET_MS: i64 = 10 * 60_000;
 /// How often DNS-SD checks this device's addresses: they rarely change, and
 /// its default of every 5 seconds wakes a phone for nothing.
 const ADDRESS_CHECK_SECS: u32 = 60;
@@ -104,6 +138,24 @@ pub trait Host: Send + Sync {
     /// Member `from` handed this device the conversation `exchanges`, oldest
     /// first: show it. The member hears it arrived once this returns.
     fn handed_off(&self, _from: &Member, _exchanges: &[Exchange]) {}
+    /// This phone holds alarms and timers on standby: wake by `at`, in
+    /// milliseconds since 1970, and call [`Network::check_standby`]. None
+    /// when there's nothing to wake for.
+    fn standby_wake(&self, _at: Option<i64>) {}
+    /// Computer `from` went away, or asked: these alarms and timers are this
+    /// phone's now. Show each one's envelope as if a skill had sent it. The
+    /// computer hears it once this returns.
+    fn take_over(&self, _from: &Member, _items: &[Item]) {}
+    /// Phone `by` took these items over from this computer.
+    fn taken(&self, _by: &Member, _ids: &[String]) {}
+    /// The other side cancelled a timer that moved: press card `id`'s Cancel
+    /// here, quietly.
+    fn cancel_card(&self, _id: &str) {}
+    /// Whether this device has a Bluetooth radio, so whether not hearing a
+    /// phone there means it's away.
+    fn bluetooth_available(&self) -> bool {
+        false
+    }
 }
 
 /// The links to the other devices, running until it's dropped.
@@ -144,6 +196,28 @@ struct Inner {
     /// Where a conversation handed to this device goes before the host shows
     /// it: the engine, to follow up on.
     adopt: Mutex<Option<Adopt>>,
+    /// On a computer: its alarms and timers on standby, as last listed. None
+    /// until it lists them, so a phone isn't told at startup that there are
+    /// none.
+    listed: Mutex<Option<Vec<Item>>>,
+    /// On a computer: what it told its phones to take over as it went to
+    /// sleep, until a phone says it took them or still holds them. Its word
+    /// can be lost as the network goes down, and the phone has them anyway.
+    handed: Mutex<HashSet<String>>,
+    /// Answers waited for: a computer's to a phone's check, a phone's to a
+    /// ring or to the computer going away.
+    awaiting: Mutex<HashMap<Reply, Sender<()>>>,
+    /// On a phone: the computers being checked with now, one check at a
+    /// time, and the items whose computer answered, so the phone isn't woken
+    /// for them again.
+    checking: Mutex<HashSet<DeviceId>>,
+    checked: Mutex<HashSet<String>>,
+    /// Where an item taken over goes before the host shows it: the engine,
+    /// whose own skill may take it over.
+    take: Mutex<Option<Take>>,
+    /// Whether a computer is listening for its phones over Bluetooth because
+    /// something they hold is due soon.
+    ahead: AtomicBool,
     /// The reasons multicast is needed now; the host hears when there come
     /// to be some, and when there are none left.
     listening: Mutex<u32>,
@@ -154,6 +228,15 @@ struct Inner {
 }
 
 type Adopt = Arc<dyn Fn(&[Exchange]) + Send + Sync>;
+type Take = Arc<dyn Fn(&Item) -> Option<String> + Send + Sync>;
+
+/// An answer waited for, about alarms and timers on standby.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Reply {
+    Check(DeviceId),
+    Ring(String),
+    Away(DeviceId),
+}
 
 struct Peer {
     link: Arc<dyn Wire>,
@@ -186,8 +269,9 @@ struct Mdns {
 struct Bluetooth {
     /// The bytes arriving on each open connection, for its link.
     links: Mutex<HashMap<u64, Sender<Vec<u8>>>>,
-    /// The Bluetooth device each member was last heard as.
+    /// The Bluetooth device each member was last heard as, and when.
     heard: Mutex<HashMap<DeviceId, String>>,
+    heard_at: Mutex<HashMap<DeviceId, Instant>>,
     /// Connections asked of the frontend, by device, and who's waiting.
     asked: Mutex<HashMap<String, Sender<Result<Link, Error>>>>,
     /// Searches under way for devices advertising a kind (and a beacon).
@@ -264,6 +348,13 @@ impl Network {
             handoffs: Mutex::default(),
             next_handoff: AtomicU64::new(0),
             adopt: Mutex::default(),
+            listed: Mutex::default(),
+            handed: Mutex::default(),
+            awaiting: Mutex::default(),
+            checking: Mutex::default(),
+            checked: Mutex::default(),
+            take: Mutex::default(),
+            ahead: AtomicBool::new(false),
             listening: Mutex::new(0),
             mdns,
             bluetooth: Bluetooth::default(),
@@ -277,6 +368,8 @@ impl Network {
             .map_err(link)?;
         *inner.listener.lock().expect("listener") = Some(listening);
         inner.announce();
+        // A phone restarted holding alarms on standby wakes for them again.
+        inner.standby_wake();
         spawn("AriDevicesTick", Arc::downgrade(&inner), tick);
         Ok(Self { inner })
     }
@@ -570,6 +663,47 @@ impl Network {
         *self.inner.adopt.lock().expect("adopt") = Some(Arc::new(adopt));
     }
 
+    /// On a computer: its alarms and timers to keep on standby on its
+    /// phones, replacing the last list. Sent to the phones in touch now, and
+    /// to each as its session opens.
+    pub fn set_standby(&self, items: Vec<Item>) {
+        self.inner.set_standby(items);
+    }
+
+    /// On a computer: item `id` is due. Where it rings: here, or on the
+    /// phone holding it, asked to if they're in touch. `in_use`: whether
+    /// someone is using this computer. Blocks while it listens for the phone
+    /// and asks it, up to [`LISTEN_FOR_NEAR`] and [`STANDBY_WAIT`].
+    pub fn due(&self, id: &str, in_use: bool) -> Due {
+        self.inner.due(id, in_use)
+    }
+
+    /// On a computer about to sleep: its phones take over what they hold.
+    /// Blocks until they say they have, up to [`AWAY_WAIT`].
+    pub fn away(&self) {
+        self.inner.away();
+    }
+
+    /// On a phone, when [`Host::standby_wake`] said: check with each
+    /// computer that what's due soon is still in hand there, and take over
+    /// what one that doesn't answer has on standby here.
+    pub fn check_standby(&self) {
+        self.inner.check_standby();
+    }
+
+    /// Card `id` was cancelled here before it was due: a timer that moved is
+    /// cancelled on the other side too, now or when they next meet.
+    pub fn card_cancelled(&self, id: &str) {
+        self.inner.card_cancelled(id);
+    }
+
+    /// Give each item this phone takes over to `take` before the host shows
+    /// it: an envelope it returns (the phone's own skill taking the item
+    /// over) replaces the item's.
+    pub fn on_take_over(&self, take: impl Fn(&Item) -> Option<String> + Send + Sync + 'static) {
+        *self.inner.take.lock().expect("take") = Some(Arc::new(take));
+    }
+
     /// Member `id` was found at `address`: open a session unless one's open.
     /// DNS-SD calls this as it finds members.
     pub fn found(&self, id: DeviceId, address: SocketAddr) {
@@ -754,6 +888,11 @@ impl Inner {
             .lock()
             .expect("heard")
             .insert(id, device.to_string());
+        self.bluetooth
+            .heard_at
+            .lock()
+            .expect("heard at")
+            .insert(id, Instant::now());
         if !self.peers.lock().expect("peers").contains_key(&id) {
             self.reach(id);
         }
@@ -970,6 +1109,13 @@ impl Inner {
         }
         let active = self.conversation.load(Ordering::Relaxed);
         peer.send(&Message::Conversation { active })?;
+        if let Some(items) = self.standby_for(id)
+            && let Err(error) = peer.send(&Message::Standby { items })
+        {
+            self.host.log(&format!(
+                "couldn't tell {id} the alarms on standby: {error}"
+            ));
+        }
         let weak = Arc::downgrade(self);
         spawn("AriDevicesPeer", weak, move |weak| {
             read_peer(weak, id, peer, incoming)
@@ -1027,6 +1173,38 @@ impl Inner {
                 {
                     let _ = waiting.send(());
                 }
+                return;
+            }
+            Message::Standby { items } => {
+                self.standing_by(from, items);
+                return;
+            }
+            Message::StandingBy { ids } => {
+                self.acknowledge(from, ids);
+                return;
+            }
+            Message::Check { .. } => {
+                self.answer_check(from);
+                return;
+            }
+            Message::Ring { id } => {
+                if self.is(Kind::Phone) {
+                    self.take_over(from, Some(&[id]));
+                }
+                return;
+            }
+            Message::Taken { ids } => {
+                self.taken(from, &ids);
+                return;
+            }
+            Message::Away => {
+                if self.is(Kind::Phone) {
+                    self.take_over(from, None);
+                }
+                return;
+            }
+            Message::Cancel { id } => {
+                self.cancelled(from, &id);
                 return;
             }
             Message::Unknown => return,
@@ -1099,6 +1277,660 @@ impl Inner {
             self.host.log(&format!(
                 "couldn't tell {from} its handoff arrived: {error}"
             ));
+        }
+    }
+
+    fn is(&self, kind: Kind) -> bool {
+        self.device().kind() == kind
+    }
+
+    fn member(&self, id: DeviceId) -> Option<Member> {
+        self.device()
+            .paired()
+            .into_iter()
+            .find(|m| m.id() == id)
+            .cloned()
+    }
+
+    /// Member `id` by name, for the log.
+    fn named(&self, id: DeviceId) -> String {
+        self.member(id)
+            .map_or_else(|| id.to_string(), |member| member.name)
+    }
+
+    fn peer(&self, id: DeviceId) -> Option<Arc<Peer>> {
+        self.peers.lock().expect("peers").get(&id).cloned()
+    }
+
+    /// The phones a session is open with.
+    fn phones_in_touch(&self) -> Vec<(DeviceId, Arc<Peer>)> {
+        let phones: HashSet<DeviceId> = self
+            .device()
+            .paired()
+            .into_iter()
+            .filter(|m| m.kind == Kind::Phone)
+            .map(Member::id)
+            .collect();
+        self.peers
+            .lock()
+            .expect("peers")
+            .iter()
+            .filter(|(id, _)| phones.contains(id))
+            .map(|(id, peer)| (*id, peer.clone()))
+            .collect()
+    }
+
+    /// Keep the state when only the alarms on standby changed: the paired
+    /// devices didn't, so the host isn't told they did.
+    fn keep_standby(&self) {
+        let state = self.device().keep();
+        self.host.keep(&state);
+    }
+
+    /// Send `message` on `peer` and wait up to `wait` for the answer `reply`.
+    fn ask(&self, reply: Reply, peer: &Peer, message: &Message, wait: Duration) -> bool {
+        let (answered, answer) = mpsc::channel();
+        self.awaiting
+            .lock()
+            .expect("awaiting")
+            .insert(reply.clone(), answered);
+        let got = peer.send(message).is_ok() && answer.recv_timeout(wait).is_ok();
+        self.awaiting.lock().expect("awaiting").remove(&reply);
+        got
+    }
+
+    fn answered(&self, reply: &Reply) {
+        if let Some(waiting) = self.awaiting.lock().expect("awaiting").remove(reply) {
+            let _ = waiting.send(());
+        }
+    }
+
+    /// What a computer lists on standby for member `id`, when it's a phone
+    /// and the computer has listed anything.
+    fn standby_for(&self, id: DeviceId) -> Option<Vec<Item>> {
+        let phone = self
+            .member(id)
+            .is_some_and(|member| member.kind == Kind::Phone);
+        if !phone || !self.is(Kind::Computer) {
+            return None;
+        }
+        self.listed.lock().expect("listed").clone()
+    }
+
+    fn set_standby(&self, mut items: Vec<Item>) {
+        // What a phone took over is its own now, not on standby there again.
+        let moved: HashSet<String> = self.device().standby().moved.keys().cloned().collect();
+        items.retain(|item| !moved.contains(&item.id));
+        let listed: HashSet<String> = items.iter().map(|item| item.id.clone()).collect();
+        let now = now();
+        let dropped: Vec<Item> = self
+            .listed
+            .lock()
+            .expect("listed")
+            .replace(items.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|item| item.due > now && !listed.contains(&item.id))
+            .collect();
+        // A phone holding one may have taken it over already, out of touch
+        // or not yet heard: it's cancelled there if it says so.
+        let changed = {
+            let mut device = self.device();
+            let standby = device.standby();
+            let before = standby.clone();
+            for item in dropped {
+                if standby.holder(&item.id).is_some() {
+                    standby.withdrawn.insert(item.id, item.due);
+                }
+            }
+            standby.withdrawn.retain(|id, _| !listed.contains(id));
+            self.handed
+                .lock()
+                .expect("handed")
+                .retain(|id| listed.contains(id));
+            for ids in standby.acknowledged.values_mut() {
+                ids.retain(|id| listed.contains(id));
+            }
+            standby.acknowledged.retain(|_, ids| !ids.is_empty());
+            *standby != before
+        };
+        if changed {
+            self.keep_standby();
+        }
+        for (id, peer) in self.phones_in_touch() {
+            let message = Message::Standby {
+                items: items.clone(),
+            };
+            if let Err(error) = peer.send(&message) {
+                self.host.log(&format!(
+                    "couldn't tell {id} the alarms on standby: {error}"
+                ));
+            }
+        }
+        self.listen_ahead();
+    }
+
+    /// A phone says which of this computer's items it holds.
+    fn acknowledge(&self, from: DeviceId, ids: Vec<String>) {
+        if !self.is(Kind::Computer) {
+            return;
+        }
+        let listed: HashSet<String> = self
+            .listed
+            .lock()
+            .expect("listed")
+            .iter()
+            .flatten()
+            .map(|item| item.id.clone())
+            .collect();
+        let ids: Vec<String> = ids.into_iter().filter(|id| listed.contains(id)).collect();
+        self.host.log(&format!(
+            "{} holds {} of {} on standby",
+            self.named(from),
+            ids.len(),
+            listed.len()
+        ));
+        {
+            let mut handed = self.handed.lock().expect("handed");
+            for id in &ids {
+                handed.remove(id);
+            }
+        }
+        {
+            let mut device = self.device();
+            let acknowledged = &mut device.standby().acknowledged;
+            if ids.is_empty() {
+                acknowledged.remove(&from);
+            } else {
+                acknowledged.insert(from, ids);
+            }
+        }
+        self.keep_standby();
+        self.listen_ahead();
+    }
+
+    /// A phone checks this computer is still there: the answer is the list.
+    fn answer_check(&self, from: DeviceId) {
+        let Some(items) = self.standby_for(from) else {
+            return;
+        };
+        if let Some(peer) = self.peer(from)
+            && let Err(error) = peer.send(&Message::Standby { items })
+        {
+            self.host
+                .log(&format!("couldn't answer {from}'s check: {error}"));
+        }
+    }
+
+    fn due(&self, id: &str, in_use: bool) -> Due {
+        let (moved, holder) = {
+            let mut device = self.device();
+            let standby = device.standby();
+            (standby.moved.contains_key(id), standby.holder(id))
+        };
+        if moved {
+            self.host
+                .log(&format!("{id} is due: it moved to the phone"));
+            return Due::Moved;
+        }
+        if self.handed.lock().expect("handed").contains(id) {
+            self.host.log(&format!(
+                "{id} is due: handed to the phone as this computer went to sleep"
+            ));
+            return Due::Moved;
+        }
+        let Some(phone) = holder else {
+            self.host
+                .log(&format!("{id} is due: no phone holds it, ringing here"));
+            return Due::Here;
+        };
+        let late = self
+            .listed
+            .lock()
+            .expect("listed")
+            .iter()
+            .flatten()
+            .find(|item| item.id == id)
+            .is_some_and(|item| now() - item.due > LATE_MS);
+        let in_use = in_use && !late;
+        let peer = self.peer(phone);
+        let near = !in_use && !late && peer.as_ref().is_some_and(|peer| self.near(phone, peer));
+        let ringer = standby::ringer(peer.is_some(), near, in_use);
+        self.host.log(&format!(
+            "{id} is due: {} holds it; in touch {}, near {near}, in use {in_use}, late {late}: {ringer:?}",
+            self.named(phone),
+            peer.is_some()
+        ));
+        match ringer {
+            Ringer::Computer => Due::Here,
+            Ringer::Phone => Due::Moved,
+            Ringer::AskPhone => {
+                let peer = peer.expect("in touch");
+                let ring = Message::Ring { id: id.into() };
+                if self.ask(Reply::Ring(id.into()), &peer, &ring, STANDBY_WAIT) {
+                    Due::Moved
+                } else {
+                    self.host.log(&format!(
+                        "{} didn't take {id} in time: ringing here",
+                        self.named(phone)
+                    ));
+                    Due::Here
+                }
+            }
+        }
+    }
+
+    /// Whether phone `id`, in touch on `peer`, is near this computer: their
+    /// session runs over Bluetooth, or it was heard there lately, listening
+    /// a moment more if it wasn't. A computer without Bluetooth counts it
+    /// near whenever they're in touch.
+    fn near(&self, id: DeviceId, peer: &Peer) -> bool {
+        if !self.host.bluetooth_available() || peer.bluetooth {
+            return true;
+        }
+        let heard = || {
+            self.bluetooth
+                .heard_at
+                .lock()
+                .expect("heard at")
+                .get(&id)
+                .is_some_and(|at| at.elapsed() < NEAR)
+        };
+        if heard() {
+            return true;
+        }
+        self.scan(true);
+        let until = Instant::now() + LISTEN_FOR_NEAR;
+        let mut near = false;
+        while Instant::now() < until {
+            if heard() {
+                near = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        self.scan(false);
+        near
+    }
+
+    /// Listen for the phones over Bluetooth while something they hold is
+    /// due within a minute, so by then the computer knows whether one is
+    /// near.
+    fn listen_ahead(&self) {
+        let now = now();
+        let held: HashSet<String> = self
+            .device()
+            .standby()
+            .acknowledged
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        let wanted = self.host.bluetooth_available()
+            && self
+                .listed
+                .lock()
+                .expect("listed")
+                .iter()
+                .flatten()
+                .any(|item| {
+                    held.contains(&item.id)
+                        && item.due <= now + AHEAD_MS
+                        && item.due + AHEAD_MS >= now
+                });
+        if self.ahead.swap(wanted, Ordering::Relaxed) != wanted {
+            self.scan(wanted);
+        }
+    }
+
+    fn away(&self) {
+        let (holding, held): (HashSet<DeviceId>, Vec<String>) = {
+            let mut device = self.device();
+            let acknowledged = &device.standby().acknowledged;
+            (
+                acknowledged.keys().copied().collect(),
+                acknowledged.values().flatten().cloned().collect(),
+            )
+        };
+        // A phone out of touch takes them over too, when it notices.
+        self.handed.lock().expect("handed").extend(held);
+        let until = Instant::now() + AWAY_WAIT;
+        for (id, peer) in self.phones_in_touch() {
+            if holding.contains(&id) {
+                let wait = until.saturating_duration_since(Instant::now());
+                self.ask(Reply::Away(id), &peer, &Message::Away, wait);
+            }
+        }
+    }
+
+    /// Phone `from` took these items over from this computer. One that came
+    /// off standby here meanwhile is cancelled there.
+    fn taken(self: &Arc<Self>, from: DeviceId, all: &[String]) {
+        if !self.is(Kind::Computer) {
+            return;
+        }
+        let listed = self.listed.lock().expect("listed").clone();
+        {
+            let mut handed = self.handed.lock().expect("handed");
+            for id in all {
+                handed.remove(id);
+            }
+        }
+        let (withdrawn, ids): (Vec<String>, Vec<String>) = {
+            let mut device = self.device();
+            let withdrawn = &mut device.standby().withdrawn;
+            all.iter()
+                .cloned()
+                .partition(|id| withdrawn.remove(id).is_some())
+        };
+        if !withdrawn.is_empty() {
+            self.host.log(&format!(
+                "{} took over {withdrawn:?}, which came off standby here: cancelling them there",
+                self.named(from)
+            ));
+            self.send(
+                withdrawn
+                    .into_iter()
+                    .map(|id| Outgoing {
+                        to: from,
+                        message: Message::Cancel { id },
+                    })
+                    .collect(),
+            );
+        }
+        {
+            let mut device = self.device();
+            let standby = device.standby();
+            let timers = listed
+                .iter()
+                .flatten()
+                .filter(|item| item.kind == ItemKind::Timer && ids.contains(&item.id));
+            for item in timers {
+                let moved = Moved {
+                    with: from,
+                    due: item.due,
+                };
+                standby.moved.insert(item.id.clone(), moved);
+            }
+            if let Some(held) = standby.acknowledged.get_mut(&from) {
+                held.retain(|id| !ids.contains(id));
+            }
+            standby.acknowledged.retain(|_, ids| !ids.is_empty());
+        }
+        self.keep_standby();
+        if !ids.is_empty() {
+            self.host
+                .log(&format!("{} took over {ids:?}", self.named(from)));
+            if let Some(member) = self.member(from) {
+                self.host.taken(&member, &ids);
+            }
+        }
+        // Only now: a computer about to sleep, or ringing one, goes on once
+        // the host has it.
+        for id in all {
+            self.answered(&Reply::Ring(id.clone()));
+        }
+        self.answered(&Reply::Away(from));
+    }
+
+    /// Computer `from` listed what it has on standby on this phone. When it
+    /// answers a check, what's due soon is in hand there.
+    fn standing_by(&self, from: DeviceId, mut items: Vec<Item>) {
+        if !self.is(Kind::Phone) {
+            return;
+        }
+        // Listed again before the computer heard it moved: it's this
+        // phone's already, not held.
+        {
+            let mut device = self.device();
+            let moved = &device.standby().moved;
+            items.retain(|item| !moved.get(&item.id).is_some_and(|moved| moved.with == from));
+        }
+        let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+        self.host.log(&format!(
+            "holding {} on standby for {}",
+            ids.len(),
+            self.named(from)
+        ));
+        if self
+            .awaiting
+            .lock()
+            .expect("awaiting")
+            .contains_key(&Reply::Check(from))
+        {
+            let soon = now() + AHEAD_MS;
+            let due_soon = items.iter().filter(|item| item.due <= soon);
+            let mut checked = self.checked.lock().expect("checked");
+            checked.extend(due_soon.map(|item| item.id.clone()));
+        }
+        let held: HashSet<String> = {
+            let mut device = self.device();
+            let held = &mut device.standby().held;
+            if items.is_empty() {
+                held.remove(&from);
+            } else {
+                held.insert(from, items);
+            }
+            held.values()
+                .flatten()
+                .map(|item| item.id.clone())
+                .collect()
+        };
+        self.checked
+            .lock()
+            .expect("checked")
+            .retain(|id| held.contains(id));
+        self.keep_standby();
+        self.answered(&Reply::Check(from));
+        if let Some(peer) = self.peer(from)
+            && let Err(error) = peer.send(&Message::StandingBy { ids })
+        {
+            self.host
+                .log(&format!("couldn't tell {from} what's on standby: {error}"));
+        }
+        self.standby_wake();
+    }
+
+    /// Tell the host when this phone next checks with a computer: shortly
+    /// before the soonest item held that hasn't been checked.
+    fn standby_wake(&self) {
+        if !self.is(Kind::Phone) {
+            return;
+        }
+        let checked = self.checked.lock().expect("checked").clone();
+        let at = self
+            .device()
+            .standby()
+            .held
+            .values()
+            .flatten()
+            .filter(|item| !checked.contains(&item.id))
+            .map(|item| item.due - AHEAD_MS)
+            .min();
+        self.host.standby_wake(at);
+    }
+
+    fn check_standby(self: &Arc<Self>) {
+        if !self.is(Kind::Phone) {
+            return;
+        }
+        let soon = now() + AHEAD_MS;
+        let checked = self.checked.lock().expect("checked").clone();
+        let due: Vec<(DeviceId, Vec<String>)> = self
+            .device()
+            .standby()
+            .held
+            .iter()
+            .map(|(computer, items)| {
+                let ids = items
+                    .iter()
+                    .filter(|item| item.due <= soon && !checked.contains(&item.id))
+                    .map(|item| item.id.clone())
+                    .collect();
+                (*computer, ids)
+            })
+            .filter(|(_, ids): &(DeviceId, Vec<String>)| !ids.is_empty())
+            .collect();
+        for (computer, ids) in due {
+            if !self.checking.lock().expect("checking").insert(computer) {
+                continue;
+            }
+            spawn("AriDevicesCheck", Arc::downgrade(self), move |weak| {
+                let Some(inner) = weak.upgrade() else { return };
+                let check = Message::Check { ids: ids.clone() };
+                let answered = inner.peer(computer).is_some_and(|peer| {
+                    inner.ask(Reply::Check(computer), &peer, &check, STANDBY_WAIT)
+                });
+                inner.checking.lock().expect("checking").remove(&computer);
+                if !answered {
+                    inner.take_over(computer, Some(&ids));
+                }
+            });
+        }
+    }
+
+    /// The items computer `from` has on standby here become this phone's:
+    /// those in `ids`, or else all that aren't due yet (the computer rang
+    /// the rest). Each goes to the engine, then the host. A computer asking
+    /// for some hears which once the host has them, so it rings them itself
+    /// if this phone can't; one going away can't wait, and hears at once.
+    /// Either way it hears now or when they next meet, and an item in `ids`
+    /// this phone took before is counted as taken again.
+    fn take_over(self: &Arc<Self>, from: DeviceId, ids: Option<&[String]>) {
+        let now = now();
+        let (mut taking, already) = {
+            let mut device = self.device();
+            let standby = device.standby();
+            let held = standby.held.remove(&from).unwrap_or_default();
+            let (taking, keeping): (Vec<Item>, Vec<Item>) = held
+                .into_iter()
+                .partition(|item| ids.map_or(item.due > now, |ids| ids.contains(&item.id)));
+            if ids.is_some() && !keeping.is_empty() {
+                standby.held.insert(from, keeping);
+            }
+            // Alarms too: the computer may have dropped one meanwhile.
+            for item in &taking {
+                let moved = Moved {
+                    with: from,
+                    due: item.due,
+                };
+                standby.moved.insert(item.id.clone(), moved);
+            }
+            let already: Vec<String> = ids
+                .into_iter()
+                .flatten()
+                .filter(|id| !taking.iter().any(|item| &item.id == *id))
+                .filter(|id| {
+                    standby
+                        .moved
+                        .get(*id)
+                        .is_some_and(|moved| moved.with == from)
+                })
+                .cloned()
+                .collect();
+            (taking, already)
+        };
+        self.keep_standby();
+        {
+            let mut checked = self.checked.lock().expect("checked");
+            for item in &taking {
+                checked.remove(&item.id);
+            }
+        }
+        self.standby_wake();
+        self.host.log(&format!(
+            "taking over {} from {} ({})",
+            taking.len(),
+            self.named(from),
+            ids.map_or("all not yet due".to_string(), |ids| format!("{ids:?}"))
+        ));
+        let taken: Vec<String> = already
+            .into_iter()
+            .chain(taking.iter().map(|item| item.id.clone()))
+            .collect();
+        let going_away = ids.is_none();
+        if going_away {
+            self.tell_taken(from, taken.clone());
+        }
+        if !taking.is_empty() {
+            let take = self.take.lock().expect("take").clone();
+            if let Some(take) = take {
+                for item in &mut taking {
+                    if let Some(envelope) = take(item) {
+                        item.envelope = envelope;
+                    }
+                }
+            }
+            if let Some(member) = self.member(from) {
+                self.host.take_over(&member, &taking);
+            }
+        }
+        if !going_away {
+            self.tell_taken(from, taken);
+        }
+    }
+
+    /// Tell computer `from` this phone took items `ids` over.
+    fn tell_taken(self: &Arc<Self>, from: DeviceId, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.send(vec![Outgoing {
+            to: from,
+            message: Message::Taken { ids },
+        }]);
+    }
+
+    /// The session with member `id` ended. A computer with items on standby
+    /// here: once it's been out of touch a moment, they're this phone's.
+    fn lost(self: &Arc<Self>, id: DeviceId) {
+        if !self.device().standby().held.contains_key(&id) {
+            return;
+        }
+        spawn("AriDevicesLost", Arc::downgrade(self), move |weak| {
+            thread::sleep(LOST_GRACE);
+            let Some(inner) = weak.upgrade() else { return };
+            if inner.peer(id).is_none() {
+                inner.take_over(id, None);
+            }
+        });
+    }
+
+    fn card_cancelled(self: &Arc<Self>, id: &str) {
+        let moved = self.device().standby().moved.remove(id);
+        let Some(moved) = moved else { return };
+        self.keep_standby();
+        if moved.due > now() {
+            self.send(vec![Outgoing {
+                to: moved.with,
+                message: Message::Cancel { id: id.into() },
+            }]);
+        }
+    }
+
+    /// Member `from` cancelled a timer that moved: cancel it here too.
+    fn cancelled(&self, from: DeviceId, id: &str) {
+        let removed = {
+            let mut device = self.device();
+            let moved = &mut device.standby().moved;
+            if moved.get(id).is_some_and(|moved| moved.with == from) {
+                moved.remove(id)
+            } else {
+                None
+            }
+        };
+        if removed.is_some() {
+            self.keep_standby();
+            self.host.cancel_card(id);
+        }
+    }
+
+    /// Forget alarms and timers on standby well past due.
+    fn forget_past(&self) {
+        let forgot = self.device().standby().prune(now() - FORGET_MS);
+        if forgot {
+            self.keep_standby();
+            self.standby_wake();
         }
     }
 
@@ -1370,6 +2202,7 @@ fn read_peer(weak: Weak<Inner>, id: DeviceId, peer: Arc<Peer>, mut incoming: Box
                     drop(peers);
                     // Out of touch, it's no longer in a conversation here.
                     inner.talking.lock().expect("talking").remove(&id);
+                    inner.lost(id);
                 }
                 return;
             }
@@ -1434,6 +2267,12 @@ fn tick(weak: Weak<Inner>) {
             if inner.retry_due(&id) {
                 inner.reach(id);
             }
+        }
+        inner.forget_past();
+        let kind = inner.device().kind();
+        match kind {
+            Kind::Computer => inner.listen_ahead(),
+            Kind::Phone => inner.check_standby(),
         }
         drop(inner);
         thread::sleep(TICK);
@@ -1519,6 +2358,15 @@ mod tests {
         changes: AtomicUsize,
         /// The conversations handed to this device, and who from.
         handed: Mutex<Vec<(String, Vec<Exchange>)>>,
+        /// When a phone asked to be woken for its checks.
+        wake: Mutex<Option<i64>>,
+        /// The items a phone took over, and who from; those a computer heard
+        /// were taken, and by whom; the cards it was asked to cancel.
+        took: Mutex<Vec<(String, Vec<Item>)>>,
+        taken: Mutex<Vec<(String, Vec<String>)>>,
+        cancelled: Mutex<Vec<String>>,
+        /// Whether it has a Bluetooth radio, which hears nothing.
+        bluetooth: bool,
     }
 
     impl Host for Recorder {
@@ -1537,6 +2385,32 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((from.name.clone(), exchanges.to_vec()));
+        }
+
+        fn standby_wake(&self, at: Option<i64>) {
+            *self.wake.lock().unwrap() = at;
+        }
+
+        fn take_over(&self, from: &Member, items: &[Item]) {
+            self.took
+                .lock()
+                .unwrap()
+                .push((from.name.clone(), items.to_vec()));
+        }
+
+        fn taken(&self, by: &Member, ids: &[String]) {
+            self.taken
+                .lock()
+                .unwrap()
+                .push((by.name.clone(), ids.to_vec()));
+        }
+
+        fn cancel_card(&self, id: &str) {
+            self.cancelled.lock().unwrap().push(id.into());
+        }
+
+        fn bluetooth_available(&self) -> bool {
+            self.bluetooth
         }
     }
 
@@ -1813,6 +2687,360 @@ mod tests {
         // The session still works.
         assert_eq!(laptop.hand_off(id(&phone), &[exchange(1, 10)]), Ok(()));
         assert_eq!(phone_host.handed.lock().unwrap().len(), 1);
+    }
+
+    fn item(id: &str, kind: ItemKind, due: i64) -> Item {
+        Item {
+            id: id.into(),
+            kind,
+            title: "Pasta timer".into(),
+            due,
+            skill: "dev.heyari.timer".into(),
+            envelope: format!(r#"{{"cards":[{{"id":"{id}"}}]}}"#),
+        }
+    }
+
+    /// In touch, with the laptop's `items` on standby on the phone.
+    fn standing_by(items: &[Item]) -> ((Network, Arc<Recorder>), (Network, Arc<Recorder>)) {
+        let ((laptop, laptop_host), (phone, phone_host)) = in_touch();
+        laptop.set_standby(items.to_vec());
+        let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+        assert!(eventually(|| {
+            let mut held = laptop.inner.device().standby().acknowledged.clone();
+            held.remove(&id(&phone)).unwrap_or_default() == ids
+        }));
+        ((laptop, laptop_host), (phone, phone_host))
+    }
+
+    fn held(network: &Network) -> Vec<Item> {
+        network
+            .inner
+            .device()
+            .standby()
+            .held
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    fn moved(network: &Network) -> Vec<String> {
+        let mut ids: Vec<String> = network
+            .inner
+            .device()
+            .standby()
+            .moved
+            .keys()
+            .cloned()
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn a_computer_s_alarms_go_on_standby_on_its_phone_which_wakes_ahead_of_them() {
+        let due = now() + 600_000;
+        let pasta = item("card_t_1", ItemKind::Timer, due);
+        let ((_, _), (phone, phone_host)) = standing_by(std::slice::from_ref(&pasta));
+        assert_eq!(held(&phone), [pasta]);
+        assert_eq!(*phone_host.wake.lock().unwrap(), Some(due - AHEAD_MS));
+        // Nothing moved yet.
+        assert!(phone_host.took.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_changed_list_replaces_the_last() {
+        let due = now() + 600_000;
+        let ((laptop, _), (phone, phone_host)) =
+            standing_by(&[item("card_t_1", ItemKind::Timer, due)]);
+        laptop.set_standby(Vec::new());
+        assert!(eventually(|| held(&phone).is_empty()));
+        assert!(eventually(|| phone_host.wake.lock().unwrap().is_none()));
+        assert!(laptop.inner.device().standby().acknowledged.is_empty());
+    }
+
+    #[test]
+    fn a_computer_going_to_sleep_hands_its_phone_what_s_not_yet_due() {
+        let soon = now() + 600_000;
+        let items = [
+            item("card_t_1", ItemKind::Timer, soon),
+            item("alarm-3", ItemKind::Alarm, soon + 1),
+        ];
+        let ((laptop, laptop_host), (phone, phone_host)) = standing_by(&items);
+        phone.on_take_over(|item| (item.kind == ItemKind::Timer).then(|| "adopted".to_string()));
+
+        let started = Instant::now();
+        laptop.away();
+        assert!(started.elapsed() < AWAY_WAIT);
+        let took = phone_host.took.lock().unwrap().clone();
+        assert_eq!(took.len(), 1);
+        assert_eq!(took[0].0, "Laptop");
+        let envelopes: Vec<&str> = took[0].1.iter().map(|i| i.envelope.as_str()).collect();
+        assert_eq!(envelopes, ["adopted", items[1].envelope.as_str()]);
+        assert_eq!(
+            *laptop_host.taken.lock().unwrap(),
+            [(
+                "Pixel".to_string(),
+                vec!["card_t_1".to_string(), "alarm-3".to_string()]
+            )]
+        );
+        assert!(held(&phone).is_empty());
+        // Only the timer moved for good: cancelling it on either side
+        // cancels it on both. The alarm left the computer, which can still
+        // cancel it on the phone if it dropped it meanwhile.
+        assert_eq!(moved(&phone), ["alarm-3", "card_t_1"]);
+        assert_eq!(moved(&laptop), ["card_t_1"]);
+        assert_eq!(laptop.due("card_t_1", true), Due::Moved);
+
+        // Listed again as the computer wakes, the timer stays the phone's,
+        // and the phone doesn't hold the alarm it took again.
+        laptop.set_standby(items.to_vec());
+        assert!(eventually(|| laptop
+            .inner
+            .device()
+            .standby()
+            .acknowledged
+            .is_empty()));
+        assert!(held(&phone).is_empty());
+    }
+
+    #[test]
+    fn a_phone_listed_what_it_already_took_doesn_t_hold_it_again() {
+        // The computer listed it again before it heard the phone took it.
+        let timer = item("card_t_1", ItemKind::Timer, now() + 600_000);
+        let ((laptop, _), (phone, _)) = standing_by(std::slice::from_ref(&timer));
+        phone.inner.take_over(id(&laptop), None);
+        phone.inner.standing_by(id(&laptop), vec![timer]);
+        assert!(held(&phone).is_empty());
+    }
+
+    #[test]
+    fn a_computer_woken_as_one_is_due_leaves_what_it_handed_over_to_its_phone() {
+        // The phone's word that it took the timer never came: the network
+        // went as the laptop went to sleep.
+        let ((laptop, _), (phone, _)) =
+            standing_by(&[item("card_t_1", ItemKind::Timer, now() + 600_000)]);
+        drop(phone);
+        assert!(eventually(|| laptop.connected().is_empty()));
+        laptop.away();
+        // Woken as it's due, with someone at it.
+        assert_eq!(laptop.due("card_t_1", true), Due::Moved);
+    }
+
+    #[test]
+    fn a_phone_that_loses_touch_with_its_computer_takes_over_what_s_not_yet_due() {
+        let now = now();
+        let items = [
+            item("card_t_rung", ItemKind::Timer, now - 1_000),
+            item("card_t_2", ItemKind::Timer, now + 600_000),
+        ];
+        let ((laptop, _), (phone, phone_host)) = standing_by(&items);
+        drop(laptop);
+        assert!(eventually(|| phone_host.took.lock().unwrap().len() == 1));
+        let took = phone_host.took.lock().unwrap().clone();
+        assert_eq!(took[0].1, [items[1].clone()]);
+        assert!(held(&phone).is_empty());
+    }
+
+    #[test]
+    fn a_session_that_comes_back_at_once_moves_nothing() {
+        let ((laptop, laptop_host), (phone, phone_host)) =
+            standing_by(&[item("card_t_1", ItemKind::Timer, now() + 600_000)]);
+        let kept = laptop_host.kept.lock().unwrap().clone().unwrap();
+        drop(laptop);
+        let laptop = Network::start(Device::restore(&kept).unwrap(), laptop_host, false).unwrap();
+        phone.found(id(&laptop), here(&laptop));
+        assert!(eventually(|| phone.connected() == [id(&laptop)]));
+        thread::sleep(LOST_GRACE * 2);
+        assert!(phone_host.took.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_phone_checks_with_its_computer_before_one_is_due_and_leaves_it_there() {
+        let due = now() + 30_000;
+        let ((_laptop, _), (phone, phone_host)) =
+            standing_by(&[item("card_t_1", ItemKind::Timer, due)]);
+        phone.check_standby();
+        // Answered: the phone isn't woken for it again, and keeps it held.
+        assert!(eventually(|| phone_host.wake.lock().unwrap().is_none()));
+        assert_eq!(held(&phone).len(), 1);
+        assert!(phone_host.took.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_restarted_phone_whose_computer_is_gone_takes_over_at_its_check() {
+        let due = now() + 30_000;
+        let ((laptop, _), (phone, phone_host)) =
+            standing_by(&[item("card_t_1", ItemKind::Timer, due)]);
+        let kept = phone_host.kept.lock().unwrap().clone().unwrap();
+        drop(phone);
+        drop(laptop);
+
+        let phone_host = Arc::new(Recorder::default());
+        let phone =
+            Network::start(Device::restore(&kept).unwrap(), phone_host.clone(), false).unwrap();
+        // It asks to be woken for the timer again.
+        assert_eq!(*phone_host.wake.lock().unwrap(), Some(due - AHEAD_MS));
+        phone.check_standby();
+        assert!(eventually(|| phone_host.took.lock().unwrap().len() == 1));
+        assert!(held(&phone).is_empty());
+    }
+
+    #[test]
+    fn a_due_item_rings_on_the_phone_when_the_computer_hears_it_nowhere_near() {
+        let ((laptop, laptop_host), (_phone, phone_host)) = {
+            let laptop_host = Arc::new(Recorder {
+                bluetooth: true,
+                ..Recorder::default()
+            });
+            let laptop = Network::start(
+                Device::new("Laptop", Kind::Computer).unwrap(),
+                laptop_host.clone(),
+                false,
+            )
+            .unwrap();
+            let (phone, phone_host) = network("Pixel", Kind::Phone);
+            let mut invite = laptop.invite().unwrap();
+            invite.addresses = vec![here(&laptop)];
+            phone.pair(&invite).unwrap();
+            assert!(eventually(|| laptop.connected() == [id(&phone)]));
+            ((laptop, laptop_host), (phone, phone_host))
+        };
+        let due = now();
+        laptop.set_standby(vec![
+            item("card_t_1", ItemKind::Timer, due),
+            item("card_t_2", ItemKind::Timer, due),
+        ]);
+        assert!(eventually(|| laptop
+            .inner
+            .device()
+            .standby()
+            .holder("card_t_2")
+            .is_some()));
+
+        // Someone at the laptop: it rings there.
+        assert_eq!(laptop.due("card_t_1", true), Due::Here);
+        // Nobody, and the phone not heard over Bluetooth: the phone rings it.
+        assert_eq!(laptop.due("card_t_2", false), Due::Moved);
+        let took = phone_host.took.lock().unwrap().clone();
+        assert_eq!(took.len(), 1);
+        assert_eq!(took[0].1[0].id, "card_t_2");
+        assert_eq!(
+            *laptop_host.taken.lock().unwrap(),
+            [("Pixel".to_string(), vec!["card_t_2".to_string()])]
+        );
+    }
+
+    #[test]
+    fn a_computer_without_bluetooth_rings_what_s_due_while_its_phone_is_in_touch() {
+        let ((laptop, _), (_phone, phone_host)) =
+            standing_by(&[item("card_t_1", ItemKind::Timer, now())]);
+        assert_eq!(laptop.due("card_t_1", false), Due::Here);
+        assert!(phone_host.took.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_computer_deciding_late_leaves_it_to_its_phone_even_when_in_use() {
+        // Due while the laptop slept: the phone rings it, not the laptop
+        // someone has just woken.
+        let ((laptop, _), (_phone, phone_host)) =
+            standing_by(&[item("card_t_1", ItemKind::Timer, now() - 2 * LATE_MS)]);
+        assert_eq!(laptop.due("card_t_1", true), Due::Moved);
+        assert_eq!(phone_host.took.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_phone_asked_for_what_it_already_took_says_it_has_it() {
+        // The laptop slept before it heard, and asks again as it wakes.
+        let ((laptop, laptop_host), (phone, phone_host)) =
+            standing_by(&[item("card_t_1", ItemKind::Timer, now() + 600_000)]);
+        phone.inner.take_over(id(&laptop), None);
+        assert!(eventually(|| laptop_host.taken.lock().unwrap().len() == 1));
+        phone
+            .inner
+            .take_over(id(&laptop), Some(&["card_t_1".to_string()]));
+        assert!(eventually(|| laptop_host.taken.lock().unwrap().len() == 2));
+        // Shown on the phone once.
+        assert_eq!(phone_host.took.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_computer_going_to_sleep_hears_before_its_phone_has_shown_what_it_took() {
+        let ((laptop, laptop_host), (phone, _)) =
+            standing_by(&[item("card_t_1", ItemKind::Timer, now() + 600_000)]);
+        // The phone's engine is slow to take it over.
+        phone.on_take_over(|_| {
+            thread::sleep(AWAY_WAIT + Duration::from_secs(1));
+            None
+        });
+        laptop.away();
+        assert_eq!(laptop_host.taken.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_computer_out_of_touch_with_its_phone_leaves_what_it_holds_to_it() {
+        let ((laptop, _), (phone, _)) =
+            standing_by(&[item("card_t_1", ItemKind::Timer, now() + 600_000)]);
+        drop(phone);
+        assert!(eventually(|| laptop.connected().is_empty()));
+        assert_eq!(laptop.due("card_t_1", false), Due::Moved);
+        // Unless someone is using the computer.
+        assert_eq!(laptop.due("card_t_1", true), Due::Here);
+        // What the phone never said it held rings here.
+        assert_eq!(laptop.due("card_t_9", false), Due::Here);
+    }
+
+    #[test]
+    fn cancelling_a_moved_timer_on_either_side_cancels_it_on_the_other() {
+        let soon = now() + 600_000;
+        let ((laptop, laptop_host), (phone, phone_host)) = standing_by(&[
+            item("card_t_1", ItemKind::Timer, soon),
+            item("card_t_2", ItemKind::Timer, soon),
+        ]);
+        laptop.away();
+        assert_eq!(moved(&laptop), ["card_t_1", "card_t_2"]);
+
+        phone.card_cancelled("card_t_1");
+        assert!(eventually(
+            || *laptop_host.cancelled.lock().unwrap() == ["card_t_1"]
+        ));
+        laptop.card_cancelled("card_t_2");
+        assert!(eventually(
+            || *phone_host.cancelled.lock().unwrap() == ["card_t_2"]
+        ));
+        assert!(moved(&laptop).is_empty() && moved(&phone).is_empty());
+        // A card that never moved goes nowhere.
+        phone.card_cancelled("card_t_9");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(*laptop_host.cancelled.lock().unwrap(), ["card_t_1"]);
+    }
+
+    #[test]
+    fn what_a_computer_drops_while_its_phone_is_out_of_touch_is_cancelled_there() {
+        let soon = now() + 600_000;
+        let ((laptop, laptop_host), (phone, phone_host)) = standing_by(&[
+            item("card_t_1", ItemKind::Timer, soon),
+            item("alarm_1_1", ItemKind::Alarm, soon),
+            item("card_t_2", ItemKind::Timer, soon),
+        ]);
+        // They lose touch. The timer and the alarm are cancelled on the
+        // laptop, and the phone, not hearing, takes everything over.
+        laptop.inner.peers.lock().unwrap()[&id(&phone)].link.close();
+        laptop.set_standby(vec![item("card_t_2", ItemKind::Timer, soon)]);
+        assert!(eventually(|| phone_host.took.lock().unwrap().len() == 1));
+
+        phone.found(id(&laptop), here(&laptop));
+        assert!(eventually(|| {
+            let mut cancelled = phone_host.cancelled.lock().unwrap().clone();
+            cancelled.sort();
+            cancelled == ["alarm_1_1", "card_t_1"]
+        }));
+        // What's still wanted moved as usual.
+        assert!(eventually(|| moved(&laptop) == ["card_t_2"]));
+        let taken = laptop_host.taken.lock().unwrap().clone();
+        assert_eq!(taken, [("Pixel".to_string(), vec!["card_t_2".to_string()])]);
+        assert_eq!(moved(&phone), ["card_t_2"]);
+        assert!(laptop.inner.device().standby().withdrawn.is_empty());
     }
 
     #[test]

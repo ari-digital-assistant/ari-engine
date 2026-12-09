@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use ari_devices::handoff::Exchange;
+use ari_devices::standby::{Item, ItemKind};
 use ari_devices::{Device, Error, Host, Invite, Kind, Member, Network};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -56,6 +57,37 @@ pub struct FfiExchange {
     pub user: String,
     pub answer: String,
     pub markdown: Option<String>,
+}
+
+/// An alarm or timer a computer had on standby here, now this phone's to
+/// ring.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiStandbyItem {
+    /// Its card's id, the same on the computer.
+    pub id: String,
+    /// An alarm, or else a timer.
+    pub alarm: bool,
+    /// What the user knows it as: "Pasta timer", "Alarm".
+    pub title: String,
+    /// When it's due, in milliseconds since 1970.
+    pub due: i64,
+    /// The skill whose card it is.
+    pub skill: String,
+    /// The presentation envelope to apply, as if `skill` had sent it.
+    pub envelope: String,
+}
+
+impl From<&Item> for FfiStandbyItem {
+    fn from(item: &Item) -> Self {
+        Self {
+            id: item.id.clone(),
+            alarm: item.kind == ItemKind::Alarm,
+            title: item.title.clone(),
+            due: item.due,
+            skill: item.skill.clone(),
+            envelope: item.envelope.clone(),
+        }
+    }
 }
 
 /// Why pairing or removing didn't happen, for the user to be told.
@@ -118,6 +150,17 @@ pub trait FfiDevicesHost: Send + Sync {
     /// engine already follows up on them. `from` hears it arrived once this
     /// returns.
     fn handed_off(&self, from: FfiPairedDevice, exchanges: Vec<FfiExchange>);
+    /// This phone holds alarms and timers on standby: wake by `at`, in
+    /// milliseconds since 1970, with an exact alarm, and call
+    /// [`FfiDevices::check_standby`]. None: cancel the wake.
+    fn standby_wake(&self, at: Option<i64>);
+    /// Computer `from` went away, or asked: these alarms and timers are this
+    /// phone's now. Apply each one's envelope as if its skill had sent it,
+    /// and tell the user they moved. `from` hears it once this returns.
+    fn take_over(&self, from: FfiPairedDevice, items: Vec<FfiStandbyItem>);
+    /// The computer cancelled a timer that moved here: press card `id`'s
+    /// Cancel, quietly.
+    fn cancel_card(&self, id: String);
 }
 
 struct ForeignDevicesHost(Arc<dyn FfiDevicesHost>);
@@ -169,6 +212,19 @@ impl Host for ForeignDevicesHost {
             })
             .collect();
         self.0.handed_off(from.into(), exchanges);
+    }
+
+    fn standby_wake(&self, at: Option<i64>) {
+        self.0.standby_wake(at);
+    }
+
+    fn take_over(&self, from: &Member, items: &[Item]) {
+        let items = items.iter().map(FfiStandbyItem::from).collect();
+        self.0.take_over(from.into(), items);
+    }
+
+    fn cancel_card(&self, id: &str) {
+        self.0.cancel_card(id.to_string());
     }
 }
 
@@ -257,6 +313,20 @@ impl FfiDevices {
         self.network.bluetooth_failed(&device);
     }
 
+    /// When [`FfiDevicesHost::standby_wake`] said: check with each computer
+    /// that what's due soon is still in hand there, taking over what one
+    /// that doesn't answer has on standby here. Blocks up to ten seconds:
+    /// call it off the main thread.
+    pub fn check_standby(&self) {
+        self.network.check_standby();
+    }
+
+    /// Card `id` was cancelled here before it was due: a timer that moved
+    /// here is cancelled on the computer too, now or when they next meet.
+    pub fn card_cancelled(&self, id: String) {
+        self.network.card_cancelled(&id);
+    }
+
     /// Remove the paired device with id `id`, telling the others and it.
     pub fn remove(&self, id: String) -> Result<(), FfiDevicesError> {
         let member = self
@@ -304,7 +374,14 @@ mod tests {
         fn bluetooth_send(&self, _: u64, _: Vec<u8>) {}
 
         fn bluetooth_close(&self, _: u64) {}
+
         fn handed_off(&self, _: FfiPairedDevice, _: Vec<FfiExchange>) {}
+
+        fn standby_wake(&self, _: Option<i64>) {}
+
+        fn take_over(&self, _: FfiPairedDevice, _: Vec<FfiStandbyItem>) {}
+
+        fn cancel_card(&self, _: String) {}
     }
 
     impl Host for Kept {

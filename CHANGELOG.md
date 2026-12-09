@@ -75,6 +75,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ari_runtime::handoff::attach` joins it to the engine. On Android,
   `FfiVoicePipeline::attach_devices` replaces `attach_vote` and joins both, and
   `FfiDevicesHost` gains `handed_off`.
+- Alarms and timers on standby (`docs/superpowers/specs/2026-12-09-alarm-standby-design.md`):
+  a computer lists its timers and the next ring of each alarm to its phones
+  (`Network::set_standby`), and a phone holds them out of sight until the computer is
+  shut, sleeps (`Network::away`), is lost for 15 seconds, or doesn't answer a check a
+  minute before one is due. Then the phone takes them over. When one is due with the
+  computer awake, `Network::due` decides where it rings: here when the computer is in
+  use or the phone is near it over Bluetooth, otherwise on the phone. A timer that moved
+  is cancelled on both devices when it's cancelled on either (`Network::card_cancelled`,
+  `Host::cancel_card`), queued if they're apart, and isn't listed to the phone again. One
+  cancelled on the computer before it heard the phone took it over is cancelled on the
+  phone when it hears. A phone answers `away` before it shows what it took, and a
+  computer deciding more than 5 seconds late, or woken from the sleep it handed the item
+  over for, leaves it to the phone. Cards gain `adopt`, the words that recreate them: the
+  phone's own copy of the skill takes the item over (`Engine::adopt_card`,
+  `ari_runtime::standby`), or the computer's card rings as sent.
+  `FfiDevices` gains `check_standby` and `card_cancelled`, and `FfiDevicesHost` gains
+  `standby_wake`, `take_over` and `cancel_card`.
 - The sensitivity tuner's measuring, moved from ari-android's `SensitivityTuner.kt`:
   `ari_voice::tuning` holds the schedule a session is recorded on, the order of its takes
   (the wake phrase and a decoy in turn) and `score`, which finds each take's threshold by

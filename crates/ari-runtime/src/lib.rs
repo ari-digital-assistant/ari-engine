@@ -24,6 +24,7 @@ pub mod assistants;
 pub mod handoff;
 pub mod settings;
 pub mod skills;
+pub mod standby;
 pub mod vote;
 
 /// The [`LoadOptions`] for a frontend granting `host_capabilities`, with
