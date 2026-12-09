@@ -21,6 +21,7 @@ use ari_skills::{CalculatorSkill, CurrentTimeSkill, DateSkill, GreetingSkill, Op
 use ari_voice::session::{AnswerSink, EngineReply, ReplyFlags, TurnEngine};
 
 pub mod assistants;
+pub mod handoff;
 pub mod settings;
 pub mod skills;
 pub mod vote;

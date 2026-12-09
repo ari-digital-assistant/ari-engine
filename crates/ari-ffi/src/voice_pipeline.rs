@@ -12,6 +12,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ari_devices::Network;
+use ari_runtime::Runtime;
+use ari_runtime::handoff;
 use ari_runtime::vote::PairedVote;
 use ari_voice::cloud_stt::{CloudSttFailure, CloudSttService};
 use ari_voice::detector::{OWW_EMBEDDING_FILE, OWW_MELSPECTROGRAM_FILE, WakeDetector};
@@ -305,6 +308,25 @@ pub struct FfiWakeConfig {
 #[derive(uniffi::Object)]
 pub struct FfiVoicePipeline {
     inner: Arc<VoicePipeline>,
+    joining: Mutex<Joining>,
+}
+
+/// The paired devices and the engine, joined for handoff once both are
+/// attached, whichever comes first.
+#[derive(Default)]
+struct Joining {
+    devices: Option<Arc<Network>>,
+    engine: Option<Arc<Runtime>>,
+}
+
+impl FfiVoicePipeline {
+    fn join(&self, attach: impl FnOnce(&mut Joining)) {
+        let mut joining = self.joining.lock().unwrap_or_else(|e| e.into_inner());
+        attach(&mut joining);
+        if let Joining { devices: Some(network), engine: Some(runtime) } = &*joining {
+            handoff::attach(network, runtime);
+        }
+    }
 }
 
 #[uniffi::export]
@@ -312,7 +334,7 @@ impl FfiVoicePipeline {
     #[uniffi::constructor]
     pub fn new(host: Arc<dyn FfiVoiceHost>, wake_log: Arc<FfiWakeLog>) -> Arc<Self> {
         let inner = VoicePipeline::new(Arc::new(ForeignVoiceHost(host)), Arc::clone(&wake_log.inner));
-        Arc::new(Self { inner })
+        Arc::new(Self { inner, joining: Mutex::default() })
     }
 
     /// Build the wake engine, before the microphone opens.
@@ -373,12 +395,15 @@ impl FfiVoicePipeline {
     /// sooner waits.
     pub fn attach_engine(&self, engine: Arc<AriEngine>) {
         self.inner.attach_engine(engine.runtime.clone());
+        self.join(|joining| joining.engine = Some(engine.runtime.clone()));
     }
 
-    /// Put this phone's wakes to the vote with the paired devices in touch,
-    /// once they've started.
-    pub fn attach_vote(&self, devices: Arc<FfiDevices>) {
+    /// The paired devices, once they've started: this phone's wakes go to
+    /// the vote with those in touch, and the conversation can be handed to
+    /// them.
+    pub fn attach_devices(&self, devices: Arc<FfiDevices>) {
         self.inner.attach_vote(Some(Arc::new(PairedVote::new(&devices.network))));
+        self.join(|joining| joining.devices = Some(devices.network.clone()));
     }
 
     /// The settings the session acts on. Again whenever one changes.

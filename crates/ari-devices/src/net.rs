@@ -33,6 +33,7 @@ use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 
 use crate::bytes::{self, from_hex, hex};
 use crate::device::INVITE_MS;
+use crate::handoff::{Exchange, HandoffError};
 use crate::link::{Incoming, Link, Wire};
 use crate::vote::{Ballot, Claim, Claims};
 use crate::{Answer, Device, DeviceId, Error, Invite, Member, Message, Outgoing, Paired, Session};
@@ -65,6 +66,9 @@ const BURST: Duration = Duration::from_secs(20);
 /// touch, start here and double up to the longest.
 const FIRST_WAIT: Duration = Duration::from_secs(30);
 const LONGEST_WAIT: Duration = Duration::from_secs(300);
+/// How long a handoff waits for the member to say it has it: a long
+/// conversation takes a few seconds over Bluetooth.
+const HANDOFF_WAIT: Duration = Duration::from_secs(10);
 /// How often DNS-SD checks this device's addresses: they rarely change, and
 /// its default of every 5 seconds wakes a phone for nothing.
 const ADDRESS_CHECK_SECS: u32 = 60;
@@ -97,6 +101,9 @@ pub trait Host: Send + Sync {
     /// Send `bytes` on Bluetooth connection `link`, in order after the last.
     fn bluetooth_send(&self, _link: u64, _bytes: &[u8]) {}
     fn bluetooth_close(&self, _link: u64) {}
+    /// Member `from` handed this device the conversation `exchanges`, oldest
+    /// first: show it. The member hears it arrived once this returns.
+    fn handed_off(&self, _from: &Member, _exchanges: &[Exchange]) {}
 }
 
 /// The links to the other devices, running until it's dropped.
@@ -130,6 +137,13 @@ struct Inner {
     /// user, and the members that said theirs is.
     conversation: AtomicBool,
     talking: Mutex<HashSet<DeviceId>>,
+    /// Handoffs sent and not yet answered, by id: the member each went to,
+    /// and the caller waiting.
+    handoffs: Mutex<HashMap<u64, (DeviceId, Sender<()>)>>,
+    next_handoff: AtomicU64,
+    /// Where a conversation handed to this device goes before the host shows
+    /// it: the engine, to follow up on.
+    adopt: Mutex<Option<Adopt>>,
     /// The reasons multicast is needed now; the host hears when there come
     /// to be some, and when there are none left.
     listening: Mutex<u32>,
@@ -138,6 +152,8 @@ struct Inner {
     stopped: AtomicBool,
     listener: Mutex<Option<JoinHandle<()>>>,
 }
+
+type Adopt = Arc<dyn Fn(&[Exchange]) + Send + Sync>;
 
 struct Peer {
     link: Arc<dyn Wire>,
@@ -245,6 +261,9 @@ impl Network {
             claims: Arc::default(),
             conversation: AtomicBool::new(false),
             talking: Mutex::default(),
+            handoffs: Mutex::default(),
+            next_handoff: AtomicU64::new(0),
+            adopt: Mutex::default(),
             listening: Mutex::new(0),
             mdns,
             bluetooth: Bluetooth::default(),
@@ -536,6 +555,19 @@ impl Network {
         for peer in peers {
             let _ = peer.send(&Message::Conversation { active });
         }
+    }
+
+    /// Hand the conversation `exchanges`, oldest first, to member `to`, and
+    /// wait up to [`HANDOFF_WAIT`] for it to say it has it. The oldest are
+    /// left out until the rest fit one message.
+    pub fn hand_off(&self, to: DeviceId, exchanges: &[Exchange]) -> Result<(), HandoffError> {
+        self.inner.hand_off(to, exchanges, HANDOFF_WAIT)
+    }
+
+    /// Give a conversation another member hands this device to `adopt`
+    /// before the host shows it.
+    pub fn on_handoff(&self, adopt: impl Fn(&[Exchange]) + Send + Sync + 'static) {
+        *self.inner.adopt.lock().expect("adopt") = Some(Arc::new(adopt));
     }
 
     /// Member `id` was found at `address`: open a session unless one's open.
@@ -984,6 +1016,19 @@ impl Inner {
                 }
                 return;
             }
+            Message::Handoff { id, exchanges } => {
+                self.handed_off(from, id, &exchanges);
+                return;
+            }
+            Message::HandedOff { id } => {
+                let mut handoffs = self.handoffs.lock().expect("handoffs");
+                if handoffs.get(&id).is_some_and(|(to, _)| *to == from)
+                    && let Some((_, waiting)) = handoffs.remove(&id)
+                {
+                    let _ = waiting.send(());
+                }
+                return;
+            }
             Message::Unknown => return,
             Message::Member(_) | Message::BeaconKey { .. } => {}
         }
@@ -1002,6 +1047,58 @@ impl Inner {
             for (_, peer) in self.peers.lock().expect("peers").drain() {
                 peer.link.close();
             }
+        }
+    }
+
+    fn hand_off(
+        &self,
+        to: DeviceId,
+        exchanges: &[Exchange],
+        wait: Duration,
+    ) -> Result<(), HandoffError> {
+        let peer = self
+            .peers
+            .lock()
+            .expect("peers")
+            .get(&to)
+            .cloned()
+            .ok_or(HandoffError::NotInTouch)?;
+        let id = self.next_handoff.fetch_add(1, Ordering::Relaxed);
+        let (answered, answer) = mpsc::channel();
+        self.handoffs
+            .lock()
+            .expect("handoffs")
+            .insert(id, (to, answered));
+        let handed = send_handoff(&peer, id, exchanges).and_then(|()| {
+            answer
+                .recv_timeout(wait)
+                .map_err(|_| HandoffError::NoAnswer)
+        });
+        self.handoffs.lock().expect("handoffs").remove(&id);
+        handed
+    }
+
+    /// Member `from` handed this device a conversation: to the engine, then
+    /// the host, and only then the answer, so the sender hears it arrived
+    /// once it's on show.
+    fn handed_off(&self, from: DeviceId, id: u64, exchanges: &[Exchange]) {
+        let member = self
+            .device()
+            .paired()
+            .into_iter()
+            .find(|m| m.id() == from)
+            .cloned();
+        let Some(member) = member else { return };
+        let adopt = self.adopt.lock().expect("adopt").clone();
+        if let Some(adopt) = adopt {
+            adopt(exchanges);
+        }
+        self.host.handed_off(&member, exchanges);
+        let peer = self.peers.lock().expect("peers").get(&from).cloned();
+        if let Some(Err(error)) = peer.map(|peer| peer.send(&Message::HandedOff { id })) {
+            self.host.log(&format!(
+                "couldn't tell {from} its handoff arrived: {error}"
+            ));
         }
     }
 
@@ -1189,6 +1286,24 @@ impl Peer {
         let mut session = self.session.lock().expect("session");
         let frame = session.seal(message)?;
         self.link.send(&frame)
+    }
+}
+
+/// Send handoff `id` on `peer`: the newest of `exchanges` that fit one
+/// message.
+fn send_handoff(peer: &Peer, id: u64, exchanges: &[Exchange]) -> Result<(), HandoffError> {
+    let mut oldest = 0;
+    loop {
+        let message = Message::Handoff {
+            id,
+            exchanges: exchanges[oldest..].to_vec(),
+        };
+        match peer.send(&message) {
+            Ok(()) => return Ok(()),
+            Err(Error::TooLarge) if oldest + 1 < exchanges.len() => oldest += 1,
+            Err(Error::TooLarge) => return Err(HandoffError::TooLarge),
+            Err(_) => return Err(HandoffError::NotInTouch),
+        }
     }
 }
 
@@ -1402,6 +1517,8 @@ mod tests {
     struct Recorder {
         kept: Mutex<Option<String>>,
         changes: AtomicUsize,
+        /// The conversations handed to this device, and who from.
+        handed: Mutex<Vec<(String, Vec<Exchange>)>>,
     }
 
     impl Host for Recorder {
@@ -1414,6 +1531,13 @@ mod tests {
         }
 
         fn log(&self, _: &str) {}
+
+        fn handed_off(&self, from: &Member, exchanges: &[Exchange]) {
+            self.handed
+                .lock()
+                .unwrap()
+                .push((from.name.clone(), exchanges.to_vec()));
+        }
     }
 
     /// A device on the network, with no DNS-SD: the tests say who's where.
@@ -1604,6 +1728,91 @@ mod tests {
         assert!(eventually(|| laptop
             .claim_wake(claim(40.0))
             .is_some_and(|ballot| ballot.decide() == busy)));
+    }
+
+    fn exchange(n: usize, answer_bytes: usize) -> Exchange {
+        Exchange {
+            user: format!("question {n}"),
+            answer: "a".repeat(answer_bytes),
+            markdown: None,
+        }
+    }
+
+    #[test]
+    fn a_handoff_reaches_the_member_which_shows_it_then_says_so() {
+        let ((laptop, _), (phone, phone_host)) = in_touch();
+        let adopted = Arc::new(Mutex::new(Vec::new()));
+        {
+            let adopted = adopted.clone();
+            phone.on_handoff(move |exchanges| adopted.lock().unwrap().extend_from_slice(exchanges));
+        }
+        let exchanges = vec![Exchange {
+            user: "suggest three books about the sea".into(),
+            answer: "Moby-Dick, The Old Man and the Sea, and The Sea Around Us.".into(),
+            markdown: Some(
+                "1. *Moby-Dick*\n2. *The Old Man and the Sea*\n3. *The Sea Around Us*".into(),
+            ),
+        }];
+        assert_eq!(laptop.hand_off(id(&phone), &exchanges), Ok(()));
+        assert_eq!(*adopted.lock().unwrap(), exchanges);
+        assert_eq!(
+            *phone_host.handed.lock().unwrap(),
+            [("Laptop".to_string(), exchanges)]
+        );
+    }
+
+    #[test]
+    fn a_handoff_to_a_member_out_of_touch_fails_at_once() {
+        let ((laptop, _), (phone, _)) = in_touch();
+        let to = id(&phone);
+        drop(phone);
+        assert!(eventually(|| laptop.connected().is_empty()));
+        let started = Instant::now();
+        assert_eq!(
+            laptop.hand_off(to, &[exchange(0, 10)]),
+            Err(HandoffError::NotInTouch)
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_handoff_not_answered_in_time_fails_and_its_late_answer_is_passed_over() {
+        let ((laptop, _), (phone, _)) = in_touch();
+        phone.on_handoff(|_| thread::sleep(Duration::from_millis(500)));
+        assert_eq!(
+            laptop
+                .inner
+                .hand_off(id(&phone), &[exchange(0, 10)], Duration::from_millis(100)),
+            Err(HandoffError::NoAnswer)
+        );
+        // The first handoff's answer comes while this one waits, and isn't
+        // taken for this one's.
+        let started = Instant::now();
+        assert_eq!(laptop.hand_off(id(&phone), &[exchange(1, 10)]), Ok(()));
+        assert!(started.elapsed() >= Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_conversation_too_long_for_one_message_leaves_its_oldest_exchanges_out() {
+        let ((laptop, _), (phone, phone_host)) = in_touch();
+        // Twice what one message holds.
+        let exchanges: Vec<Exchange> = (0..20).map(|n| exchange(n, 6_000)).collect();
+        assert_eq!(laptop.hand_off(id(&phone), &exchanges), Ok(()));
+        let handed = phone_host.handed.lock().unwrap();
+        assert_eq!(handed.len(), 1);
+        assert_eq!(handed[0].1, exchanges[10..]);
+    }
+
+    #[test]
+    fn an_exchange_too_long_for_one_message_isn_t_handed_off() {
+        let ((laptop, _), (phone, phone_host)) = in_touch();
+        assert_eq!(
+            laptop.hand_off(id(&phone), &[exchange(0, 70_000)]),
+            Err(HandoffError::TooLarge)
+        );
+        // The session still works.
+        assert_eq!(laptop.hand_off(id(&phone), &[exchange(1, 10)]), Ok(()));
+        assert_eq!(phone_host.handed.lock().unwrap().len(), 1);
     }
 
     #[test]

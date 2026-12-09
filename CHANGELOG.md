@@ -63,6 +63,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the network: a frontend passes it to `VoicePipeline::attach_vote`.
 - A message from a later version of Ari that a paired device doesn't know is passed over,
   rather than ending the session.
+- Handoff (`docs/superpowers/specs/2026-12-09-handoff-design.md`): "continue this on my
+  phone", "move this to the laptop" and the like hand the conversation Ari remembers to
+  that paired device, named by its kind or words of its name. The answers go as written,
+  markdown included, and the receiving engine follows up on them
+  (`Engine::adopt_conversation`). Ari says when it can't: no such device, already on it,
+  which one, nothing to continue, or the device couldn't be reached within 10 seconds.
+  Handed off, a "let's talk" session ends. `ari-devices` carries it (`Message::Handoff`,
+  answered by `Message::HandedOff`; `Network::hand_off`, leaving the oldest exchanges out
+  until the rest fit one message) and tells the frontend (`Host::handed_off`);
+  `ari_runtime::handoff::attach` joins it to the engine. On Android,
+  `FfiVoicePipeline::attach_devices` replaces `attach_vote` and joins both, and
+  `FfiDevicesHost` gains `handed_off`.
 - The sensitivity tuner's measuring, moved from ari-android's `SensitivityTuner.kt`:
   `ari_voice::tuning` holds the schedule a session is recorded on, the order of its takes
   (the wake phrase and a decoy in turn) and `score`, which finds each take's threshold by

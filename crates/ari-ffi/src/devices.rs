@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use ari_devices::handoff::Exchange;
 use ari_devices::{Device, Error, Host, Invite, Kind, Member, Network};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -46,6 +47,15 @@ impl From<&Member> for FfiPairedDevice {
             kind: member.kind.into(),
         }
     }
+}
+
+/// One exchange of a conversation handed to this phone: what the user said,
+/// and Ari's answer, with its markdown when it had formatting.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiExchange {
+    pub user: String,
+    pub answer: String,
+    pub markdown: Option<String>,
 }
 
 /// Why pairing or removing didn't happen, for the user to be told.
@@ -103,6 +113,11 @@ pub trait FfiDevicesHost: Send + Sync {
     /// split to the connection's MTU.
     fn bluetooth_send(&self, link: u64, bytes: Vec<u8>);
     fn bluetooth_close(&self, link: u64);
+    /// Device `from` handed this phone the conversation `exchanges`, oldest
+    /// first: add them to the chat and open it, or tell the user. The
+    /// engine already follows up on them. `from` hears it arrived once this
+    /// returns.
+    fn handed_off(&self, from: FfiPairedDevice, exchanges: Vec<FfiExchange>);
 }
 
 struct ForeignDevicesHost(Arc<dyn FfiDevicesHost>);
@@ -142,6 +157,18 @@ impl Host for ForeignDevicesHost {
 
     fn bluetooth_close(&self, link: u64) {
         self.0.bluetooth_close(link);
+    }
+
+    fn handed_off(&self, from: &Member, exchanges: &[Exchange]) {
+        let exchanges = exchanges
+            .iter()
+            .map(|e| FfiExchange {
+                user: e.user.clone(),
+                answer: e.answer.clone(),
+                markdown: e.markdown.clone(),
+            })
+            .collect();
+        self.0.handed_off(from.into(), exchanges);
     }
 }
 
@@ -277,6 +304,7 @@ mod tests {
         fn bluetooth_send(&self, _: u64, _: Vec<u8>) {}
 
         fn bluetooth_close(&self, _: u64) {}
+        fn handed_off(&self, _: FfiPairedDevice, _: Vec<FfiExchange>) {}
     }
 
     impl Host for Kept {

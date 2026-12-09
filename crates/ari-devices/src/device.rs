@@ -233,6 +233,10 @@ impl Device {
         &self.state.name
     }
 
+    pub fn kind(&self) -> Kind {
+        self.state.kind
+    }
+
     /// Where this device last listened on the local network.
     pub fn port(&self) -> Option<u16> {
         self.state.port
@@ -524,11 +528,13 @@ impl Device {
                 Ok(true)
             }
             Message::BeaconKey { .. } => Ok(false),
-            // Where a session runs, and the wake vote, are the network's
-            // business, not the group's.
+            // Where a session runs, the wake vote and handoffs are the
+            // network's business, not the group's.
             Message::Addresses(_)
             | Message::Wake(_)
             | Message::Conversation { .. }
+            | Message::Handoff { .. }
+            | Message::HandedOff { .. }
             | Message::Unknown => Ok(false),
         }
     }

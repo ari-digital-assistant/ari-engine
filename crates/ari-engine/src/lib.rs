@@ -9,12 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod device_handoff;
 pub mod named_assistant;
 mod plain_text;
 pub mod slash_command;
 #[cfg(feature = "llm")]
 mod answer_stream;
 pub use named_assistant::NamedAssistantBinding;
+use device_handoff::{Exchange, PairedDevices};
 
 /// Pseudo skill-id used for engine-emitted log lines so they surface in
 /// `adb logcat -s AriSkill` alongside real skill traces without being
@@ -163,6 +165,9 @@ pub struct PendingTurn {
 pub(crate) struct ConversationTurn {
     pub(crate) user: String,
     pub(crate) assistant: String,
+    /// The answer as the assistant wrote it, when it had formatting: shown
+    /// by the device a conversation is handed to.
+    pub(crate) markdown: Option<String>,
 }
 
 /// Recent assistant conversation, in chronological order, plus the last
@@ -684,6 +689,9 @@ pub struct Engine {
     /// `consult_assistant` directive is inert (skill's first envelope
     /// is returned unchanged).
     envelope_sink: Option<Arc<dyn EnvelopeSink>>,
+    /// The user's other devices, to hand the conversation to. `None` when
+    /// this device isn't running paired devices.
+    paired_devices: Option<Arc<dyn PairedDevices>>,
     /// Where an on-device answer goes while it's being written. Set by the
     /// host around a single `process_input` call.
     #[cfg(feature = "llm")]
@@ -774,6 +782,7 @@ impl Engine {
             active_assistant: None,
             log_sink: None,
             envelope_sink: None,
+            paired_devices: None,
             #[cfg(feature = "llm")]
             answer_sink: None,
             named_assistants: Vec::new(),
@@ -1007,8 +1016,7 @@ impl Engine {
         });
         match outcome {
             NamedAssistantOutcome::Answer(text) => {
-                let clean = self.plain_answer(&text);
-                self.record_assistant_turn(prompt, &clean);
+                let clean = self.record_answer(prompt, &text);
                 self.note_cloud_assistant_used(&binding.skill_id);
                 Response::Text(clean)
             }
@@ -1153,6 +1161,55 @@ impl Engine {
         self.clear_pending_turn();
     }
 
+    /// The conversation as it's handed off, or empty when Ari has forgotten
+    /// it. Only reads, like [`Self::conversation_memory`].
+    fn conversation_exchanges(&self) -> Vec<Exchange> {
+        if !matches!(self.conversation_memory(), ConversationMemory::Live(_)) {
+            return Vec::new();
+        }
+        let guard = self.conversation.lock().expect("conversation poisoned");
+        guard
+            .iter()
+            .flat_map(|buf| &buf.turns)
+            .map(|t| Exchange { user: t.user.clone(), answer: t.assistant.clone(), markdown: t.markdown.clone() })
+            .collect()
+    }
+
+    /// A request to hand the conversation to another device, answered, or
+    /// None when `normalized` isn't one. Handed off, the conversation ends
+    /// here: a "let's talk" session stops, and a skill's question is dropped.
+    fn device_handoff(&self, normalized: &str) -> Option<String> {
+        let devices = self.paired_devices.as_deref()?;
+        let said = device_handoff::asked_for(normalized, &self.ctx.locale)?;
+        match device_handoff::hand_off(said, devices, &self.conversation_exchanges(), &self.ctx.locale) {
+            device_handoff::Handoff::Done(reply) => {
+                if self.is_conversation_active() {
+                    self.exit_signal.store(true, Ordering::SeqCst);
+                }
+                self.clear_pending_turn();
+                Some(reply)
+            }
+            device_handoff::Handoff::Not(reply) => Some(reply),
+        }
+    }
+
+    /// Take `exchanges`, handed from another device, as the conversation to
+    /// follow up on, in place of this one's. A skill's question waiting here
+    /// is dropped.
+    pub fn adopt_conversation(&self, exchanges: &[Exchange]) {
+        self.clear_pending_turn();
+        if !self.is_conversation_memory_enabled() {
+            return;
+        }
+        let kept = &exchanges[exchanges.len().saturating_sub(self.conversation_length().turns())..];
+        let turns: Vec<ConversationTurn> = kept
+            .iter()
+            .map(|e| ConversationTurn { user: e.user.clone(), assistant: e.answer.clone(), markdown: e.markdown.clone() })
+            .collect();
+        *self.conversation.lock().expect("conversation poisoned") =
+            (!turns.is_empty()).then(|| ConversationBuffer { turns, last_activity: Instant::now() });
+    }
+
     /// Whether Ari still remembers the conversation, and for how long. Unlike
     /// [`Self::conversation_context`], this only reads: asking doesn't keep
     /// the conversation alive.
@@ -1193,13 +1250,25 @@ impl Engine {
         }
     }
 
+    /// The assistant's `answer` to `user`, plain (see [`Self::plain_answer`]),
+    /// recorded as the latest turn with its markdown.
+    fn record_answer(&self, user: &str, answer: &str) -> String {
+        let clean = self.plain_answer(answer);
+        let markdown = self.answer_markdown.lock().expect("answer_markdown poisoned").clone();
+        self.record_turn(ConversationTurn { user: user.to_string(), assistant: clean.clone(), markdown });
+        clean
+    }
+
     /// Record an assistant answer as the latest turn, keeping the most
     /// recent [`ConversationLength::turns`].
     pub(crate) fn record_assistant_turn(&self, user: &str, assistant: &str) {
+        self.record_turn(ConversationTurn { user: user.to_string(), assistant: assistant.to_string(), markdown: None });
+    }
+
+    fn record_turn(&self, turn: ConversationTurn) {
         if !self.is_conversation_memory_enabled() {
             return;
         }
-        let turn = ConversationTurn { user: user.to_string(), assistant: assistant.to_string() };
         let mut guard = self.conversation.lock().expect("conversation poisoned");
         match guard.as_mut() {
             Some(buf) => {
@@ -1284,6 +1353,12 @@ impl Engine {
     /// `process_input` call.
     pub fn set_envelope_sink(&mut self, sink: Option<Arc<dyn EnvelopeSink>>) {
         self.envelope_sink = sink;
+    }
+
+    /// The user's other devices, once paired devices run: "continue this on
+    /// my phone" hands the conversation to them.
+    pub fn set_paired_devices(&mut self, devices: Option<Arc<dyn PairedDevices>>) {
+        self.paired_devices = devices;
     }
 
     /// Install the sink the next on-device answer goes to while it's being
@@ -1685,6 +1760,11 @@ impl Engine {
                 None,
             );
         }
+        // "Continue this on my phone": ahead of the pending-turn path, so it
+        // isn't taken as the answer to a skill's question.
+        if let Some(reply) = self.device_handoff(&normalized) {
+            return (Response::Text(reply), None);
+        }
 
         // Behaviour B: read (and refresh) the conversation buffer for this
         // turn. Any turn refreshes the inactivity timer, the memory commands
@@ -1990,8 +2070,7 @@ impl Engine {
                     }
                 }
                 Ok(RouteOrAnswer::Answer(text)) => {
-                    let clean = self.plain_answer(&text);
-                    self.record_assistant_turn(utterance, &clean);
+                    let clean = self.record_answer(utterance, &text);
                     let label = match &self.active_assistant {
                         Some(ActiveAssistant::Api { skill_id, .. }) => {
                             self.note_cloud_assistant_used(skill_id);
@@ -2148,11 +2227,10 @@ impl Engine {
                     );
                     match result {
                         Some(ari_llm::FallbackResult::DirectAnswer { text }) => {
-                            let clean = self.plain_answer(&text);
+                            let clean = self.record_answer(utterance, &text);
                             if let Some(answer) = &answer {
                                 answer.finish(&clean);
                             }
-                            self.record_assistant_turn(utterance, &clean);
                             let preview: String = clean.chars().take(160).collect();
                             let runtime = llm.runtime().unwrap_or_else(|| "runtime unknown".to_string());
                             self.log(
@@ -2230,8 +2308,7 @@ impl Engine {
                     self.answer_audience(),
                 ) {
                     Ok(text) if !text.is_empty() => {
-                        let clean = self.plain_answer(&text);
-                        self.record_assistant_turn(utterance, &clean);
+                        let clean = self.record_answer(utterance, &text);
                         self.note_cloud_assistant_used(skill_id);
                         trace.winner = Some(format!("assistant:{skill_id}"));
                         return (Response::Text(clean), Some(trace));
@@ -6749,5 +6826,123 @@ mod tests {
         engine.set_locale("en".to_string());
         assert_eq!(engine.keyword_decision("open spotify").as_deref(), Some("open"));
         assert_eq!(engine.keyword_decision("who wrote Romeo and Juliet"), None);
+    }
+
+    /// A phone paired with this engine's device, keeping what it's handed.
+    #[derive(Default)]
+    struct PairedPhone {
+        handed: Mutex<Vec<Exchange>>,
+    }
+
+    impl PairedDevices for PairedPhone {
+        fn this_device(&self) -> device_handoff::HandoffDevice {
+            device_handoff::HandoffDevice { id: "laptop".into(), name: "ThinkPad".into(), kind: device_handoff::DeviceKind::Computer }
+        }
+        fn paired(&self) -> Vec<device_handoff::HandoffDevice> {
+            vec![device_handoff::HandoffDevice { id: "pixel".into(), name: "Pixel".into(), kind: device_handoff::DeviceKind::Phone }]
+        }
+        fn hand_off(&self, _: &str, exchanges: &[Exchange]) -> Result<(), device_handoff::HandoffFailure> {
+            self.handed.lock().unwrap().extend_from_slice(exchanges);
+            Ok(())
+        }
+    }
+
+    fn paired_with(phone: &Arc<PairedPhone>) -> Engine {
+        let mut engine = Engine::new();
+        engine.set_locale("en".to_string());
+        engine.set_paired_devices(Some(phone.clone()));
+        engine
+    }
+
+    fn text(response: Response) -> String {
+        match response {
+            Response::Text(t) => t,
+            other => panic!("expected text, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_conversation_is_handed_off_with_its_answers_as_written() {
+        let phone = Arc::new(PairedPhone::default());
+        let engine = paired_with(&phone);
+        assert_eq!(engine.record_answer("suggest a book about the sea", "**Moby-Dick**, by Melville."), "Moby-Dick, by Melville.");
+        engine.record_assistant_turn("who wrote it", "Herman Melville.");
+        assert_eq!(text(engine.process_input("Continue this on my phone.")), "Done, it's on Pixel.");
+        assert_eq!(
+            *phone.handed.lock().unwrap(),
+            [
+                Exchange { user: "suggest a book about the sea".into(), answer: "Moby-Dick, by Melville.".into(), markdown: Some("**Moby-Dick**, by Melville.".into()) },
+                Exchange { user: "who wrote it".into(), answer: "Herman Melville.".into(), markdown: None },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_forgotten_conversation_isn_t_handed_off() {
+        let phone = Arc::new(PairedPhone::default());
+        let engine = paired_with(&phone);
+        assert_eq!(text(engine.process_input("continue this on my phone")), "There's no conversation to continue.");
+        engine.record_assistant_turn("q1", "a1");
+        engine.clear_conversation();
+        assert_eq!(text(engine.process_input("continue this on my phone")), "There's no conversation to continue.");
+        assert!(phone.handed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn handing_off_ends_the_conversation_here() {
+        let phone = Arc::new(PairedPhone::default());
+        let engine = paired_with(&phone);
+        engine.set_conversation_active(true);
+        engine.record_assistant_turn("q1", "a1");
+        engine.set_pending_turn("dev.example.reminder", "which list".into());
+        text(engine.process_input("continue this on my phone"));
+        assert!(engine.take_exit_signal(), "let's talk ends once it's handed off");
+        assert!(!engine.has_pending_turn(), "a skill's question is dropped");
+    }
+
+    #[test]
+    fn a_handoff_that_doesn_t_happen_leaves_the_conversation_as_it_was() {
+        let phone = Arc::new(PairedPhone::default());
+        let engine = paired_with(&phone);
+        engine.set_conversation_active(true);
+        engine.record_assistant_turn("q1", "a1");
+        engine.set_pending_turn("dev.example.reminder", "which list".into());
+        assert_eq!(text(engine.process_input("continue this on my tablet")), "You don't have a device called tablet.");
+        assert!(!engine.take_exit_signal());
+        assert!(engine.has_pending_turn());
+    }
+
+    #[test]
+    fn without_paired_devices_a_handoff_isn_t_recognised() {
+        let mut engine = Engine::new();
+        engine.set_locale("en".to_string());
+        engine.record_assistant_turn("q1", "a1");
+        assert!(engine.device_handoff("continue this on my phone").is_none());
+    }
+
+    #[test]
+    fn a_conversation_handed_here_is_the_one_followed_up_on() {
+        let engine = Engine::new();
+        engine.record_assistant_turn("old question", "old answer");
+        engine.set_pending_turn("dev.example.reminder", "which list".into());
+        let handed: Vec<Exchange> = (0..7)
+            .map(|n| Exchange { user: format!("q{n}"), answer: format!("a{n}"), markdown: (n == 6).then(|| "**a6**".to_string()) })
+            .collect();
+        engine.adopt_conversation(&handed);
+        assert!(!engine.has_pending_turn());
+        // The short conversation length keeps the latest five.
+        let kept = engine.conversation_context();
+        assert_eq!(kept.iter().map(|t| t.user.as_str()).collect::<Vec<_>>(), ["q2", "q3", "q4", "q5", "q6"]);
+        assert_eq!(kept[4].markdown.as_deref(), Some("**a6**"));
+        assert!(matches!(engine.conversation_memory(), ConversationMemory::Live(_)));
+    }
+
+    #[test]
+    fn with_memory_off_a_handed_conversation_isn_t_kept() {
+        let engine = Engine::new();
+        engine.set_conversation_memory_enabled(false);
+        engine.adopt_conversation(&[Exchange { user: "q".into(), answer: "a".into(), markdown: None }]);
+        engine.set_conversation_memory_enabled(true);
+        assert!(engine.conversation_context().is_empty());
     }
 }

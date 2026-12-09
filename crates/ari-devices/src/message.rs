@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bytes::key;
 use crate::device::Member;
+use crate::handoff::Exchange;
 use crate::vote::Claim;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29,7 +30,19 @@ pub enum Message {
     Wake(Claim),
     /// Whether the sender's voice session is in a conversation with the
     /// user, which wins it every wake vote while it lasts.
-    Conversation { active: bool },
+    Conversation {
+        active: bool,
+    },
+    /// The conversation, oldest exchange first, handed to the receiver,
+    /// which answers [`Message::HandedOff`] with the same `id` once it has
+    /// shown it.
+    Handoff {
+        id: u64,
+        exchanges: Vec<Exchange>,
+    },
+    HandedOff {
+        id: u64,
+    },
     /// A message from a later Ari that this one doesn't know: passed over,
     /// rather than ending the session. Never sent.
     #[serde(skip)]

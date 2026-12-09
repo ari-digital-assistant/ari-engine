@@ -8,6 +8,7 @@
 
 mod bytes;
 mod device;
+pub mod handoff;
 mod invite;
 mod link;
 mod message;
