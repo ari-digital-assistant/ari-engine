@@ -3,9 +3,9 @@
 //! Skills reach these through WASM host imports (`ari::tasks_*`,
 //! `ari::calendar_*`, `ari::local_now_components`, …). The engine
 //! doesn't implement any of them — frontends do. On Android the
-//! implementations are content-provider wrappers; on Linux desktop
-//! they'll be EDS bindings; on the CLI engine they default to the
-//! `Null*` no-op impls in this module.
+//! implementations are content-provider wrappers; on the Linux desktop
+//! they talk CalDAV to the account set up in Preferences; on the CLI
+//! engine they default to the `Null*` no-op impls in this module.
 //!
 //! One trait per OS subsystem, named for the capability the host
 //! wraps rather than the skill that happens to use it first. A
@@ -80,7 +80,7 @@ pub struct TaskRow {
 }
 
 /// Host-supplied access to the platform's task provider. On Android
-/// this wraps the OpenTasks `ContentResolver`; on Linux it'll wrap EDS.
+/// this wraps the OpenTasks `ContentResolver`; on Linux, a CalDAV account.
 pub trait TasksProvider: Send + Sync {
     /// Is any tasks provider available on this host right now? False
     /// means the host has no suitable backend installed — the skill
