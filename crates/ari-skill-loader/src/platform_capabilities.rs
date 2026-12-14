@@ -293,8 +293,8 @@ pub trait LocationProvider: Send + Sync {
     fn current(&self, max_age_ms: i64, timeout_ms: i64) -> LocationResult;
 }
 
-/// Default provider for hosts without a location implementation
-/// (CLI engine, Linux until its app exists). Always `Unavailable`.
+/// Default provider for hosts without a location implementation, such
+/// as the CLI engine. Always `Unavailable`.
 pub struct NullLocationProvider;
 
 impl LocationProvider for NullLocationProvider {
