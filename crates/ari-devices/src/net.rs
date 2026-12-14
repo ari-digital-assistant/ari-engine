@@ -169,6 +169,10 @@ struct Inner {
     port: u16,
     /// Members with a session open, and the session to send on.
     peers: Mutex<HashMap<DeviceId, Arc<Peer>>>,
+    /// Every session's link while it's open, a replaced one too: two
+    /// sessions opened at once can leave each member using a different one,
+    /// so stopping closes them all.
+    links: Mutex<Vec<Weak<dyn Wire>>>,
     /// Where each member was last found on the network.
     found: Mutex<HashMap<DeviceId, SocketAddr>>,
     /// Messages for members out of touch, sent when a session opens.
@@ -331,6 +335,7 @@ impl Network {
             host,
             port,
             peers: Mutex::default(),
+            links: Mutex::default(),
             found: Mutex::default(),
             waiting: Mutex::default(),
             reaching: Mutex::default(),
@@ -739,8 +744,15 @@ impl Network {
 impl Drop for Network {
     fn drop(&mut self) {
         self.inner.stopped.store(true, Ordering::Relaxed);
-        for peer in self.inner.peers.lock().expect("peers").values() {
-            peer.link.close();
+        for link in self
+            .inner
+            .links
+            .lock()
+            .expect("links")
+            .iter()
+            .filter_map(Weak::upgrade)
+        {
+            link.close();
         }
         if let Some(mdns) = &self.inner.mdns {
             let _ = mdns.daemon.shutdown();
@@ -1021,6 +1033,13 @@ impl Inner {
         if !self.reaching.lock().expect("reaching").insert(id) {
             return;
         }
+        // Asked with a stale view, such as the tick's, after an attempt
+        // just opened a session. Checked once this one is claimed: that
+        // attempt's session is in `peers` before it stops reaching.
+        if self.peers.lock().expect("peers").contains_key(&id) {
+            self.reaching.lock().expect("reaching").remove(&id);
+            return;
+        }
         let weak = Arc::downgrade(self);
         spawn("AriDevicesReach", weak, move |weak| {
             let Some(inner) = weak.upgrade() else { return };
@@ -1085,6 +1104,11 @@ impl Inner {
             session: Mutex::new(session),
             bluetooth,
         });
+        {
+            let mut links = self.links.lock().expect("links");
+            links.retain(|link| link.strong_count() > 0);
+            links.push(Arc::downgrade(&peer.link));
+        }
         let previous = self.peers.lock().expect("peers").insert(id, peer.clone());
         if let Some(previous) = previous
             && previous.bluetooth
@@ -2583,6 +2607,34 @@ mod tests {
         assert!(eventually(|| laptop.claim_wake(claim(40.0)).is_some_and(
             |ballot| ballot.decide() == Outcome::Won { rivals: 0 }
         )));
+    }
+
+    #[test]
+    fn reaching_a_member_already_in_touch_opens_no_second_session() {
+        let ((laptop, _), (phone, _)) = in_touch();
+        phone.inner.reach(id(&laptop));
+        // An attempt is claimed before its thread starts, so none claimed
+        // now means none started.
+        assert!(!phone.inner.reaching.lock().unwrap().contains(&id(&laptop)));
+    }
+
+    #[test]
+    fn a_member_stopping_closes_a_session_it_had_replaced() {
+        let ((laptop, _), (phone, _)) = in_touch();
+        let first = laptop.inner.peer(id(&phone)).unwrap();
+        let second = reach(here(&laptop))
+            .and_then(Link::tcp)
+            .and_then(|link| phone.inner.connect(id(&laptop), link));
+        assert!(second.is_ok());
+        assert!(eventually(|| laptop
+            .inner
+            .peer(id(&phone))
+            .is_some_and(|peer| !Arc::ptr_eq(&peer, &first))));
+        // As when two sessions open at once and the members keep different
+        // ones: the laptop uses the first, the phone the second.
+        laptop.inner.peers.lock().unwrap().insert(id(&phone), first);
+        drop(laptop);
+        assert!(eventually(|| phone.connected().is_empty()));
     }
 
     #[test]

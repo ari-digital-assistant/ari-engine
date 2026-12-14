@@ -303,6 +303,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Paired devices no longer open a second session with a member already in touch: the
+  periodic check could still reach one that a session had just opened with. A device
+  whose paired-devices link stops now closes every session, a replaced one too, so the
+  other member hears it went even when two sessions opened at once and each kept a
+  different one. Together these made the paired-devices tests fail now and then.
 - A skill's secret setting that has been emptied shows as not set. It kept the bullet
   placeholder until the app restarted, as if the old value were still there, and a check
   on the field kept running against the empty value.
