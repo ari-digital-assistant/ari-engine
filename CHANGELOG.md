@@ -303,6 +303,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A skill's secret setting that has been emptied shows as not set. It kept the bullet
+  placeholder until the app restarted, as if the old value were still there, and a check
+  on the field kept running against the empty value.
 - In a "let's talk" session with barge-in, a transcript made while Ari was speaking that
   the speech detector heard no speech in is ignored, and the session keeps listening. It
   was Ari's own voice through the echo canceller, taken as the user's reply. A listen's

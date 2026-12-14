@@ -98,8 +98,12 @@ pub fn setting_fields(skill_id: &str, fields: &[ConfigField], store: &SettingsSt
             let current_value = if matches!(field.field_type, ConfigFieldType::Secret) {
                 // Never hand a secret's value out: the frontend already has it
                 // in encrypted storage, so a set one is signalled with the
-                // bullet placeholder and the UI masks the input.
-                store.get_value(skill_id, &field.key).map(|_| "••••••••".to_string())
+                // bullet placeholder and the UI masks the input. Clearing a
+                // secret writes an empty one, which isn't set.
+                store
+                    .get_value(skill_id, &field.key)
+                    .filter(|value| !value.is_empty())
+                    .map(|_| "••••••••".to_string())
             } else {
                 store.get_value(skill_id, &field.key)
             };
@@ -192,6 +196,21 @@ mod tests {
         assert_eq!(shown[1].field_type, "secret");
         assert_eq!(shown[1].current_value.as_deref(), Some("••••••••"));
         assert_eq!(shown[2].current_value, None);
+    }
+
+    #[test]
+    fn an_emptied_secret_shows_as_unset() {
+        let store = SettingsStore::new();
+        store.set("dev.heyari.ha", "token", "real-token");
+        store.set("dev.heyari.ha", "token", "");
+        store.set("dev.heyari.ha", "room", "");
+        let fields = [
+            field("token", ConfigFieldType::Secret),
+            field("room", ConfigFieldType::Text),
+        ];
+        let shown = setting_fields("dev.heyari.ha", &fields, &store);
+        assert_eq!(shown[0].current_value, None);
+        assert_eq!(shown[1].current_value.as_deref(), Some(""));
     }
 
     #[test]
