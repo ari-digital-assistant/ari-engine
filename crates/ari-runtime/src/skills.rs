@@ -16,7 +16,7 @@ use ari_skill_loader::{
     SkillStore, Skillfile, StoreError, TrustRoot, capability_name, check_updates, install_by_id, install_update,
 };
 
-use crate::settings::{SettingField, SettingsStore, setting_fields};
+use crate::settings::{SettingField, SettingsStore, playable_fields, setting_fields};
 
 /// Auto-derive the locale list for an on-disk skill bundle. Reads
 /// `SKILL.{locale}.md` and `strings/{locale}.json` file presence per
@@ -397,13 +397,16 @@ impl SkillRegistry {
     }
 
     /// Installed skill `id`'s settings with their current values, labelled
-    /// in `locale` where the skill has a translation.
+    /// in `locale` where the skill has a translation. A field belonging to a
+    /// music service this host can't play is left out.
     pub fn get_skill_settings(&self, id: &str, locale: &str) -> Result<Vec<SettingField>, SkillRegistryError> {
         let skillfile = self.installed_skillfile(id, locale)?;
         let ext = skillfile.ari_extension.ok_or_else(|| SkillRegistryError::Manifest {
             message: "manifest is missing the ari extension metadata".to_string(),
         })?;
-        Ok(setting_fields(id, &ext.settings, &self.settings))
+        let provider = self.options.media_services_provider.clone();
+        let fields = playable_fields(ext.settings, || provider.available().into_iter().map(|service| service.id).collect());
+        Ok(setting_fields(id, &fields, &self.settings))
     }
 
     /// Remove installed skill `id` and its `storage_kv` state. Reload the

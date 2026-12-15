@@ -302,6 +302,11 @@ pub struct ConfigField {
     /// reminders to' is `tasks` or `both`" without the frontend
     /// needing skill-specific logic.
     pub show_when: Option<ShowWhen>,
+    /// Optional music service the field belongs to, such as `spotify` for its
+    /// Client ID: the field is only shown while the host can play that
+    /// service, in an app or the browser. `None` means "always visible".
+    /// An engine that predates this ignores it and shows the field.
+    pub media_service: Option<String>,
     /// When true, the frontend runs the skill's `settings_query` for this
     /// field on `depends_on` change and shows a ✓/✗ validity result.
     pub validate: bool,
@@ -690,8 +695,10 @@ pub enum Capability {
     /// free-text query in a music app. Pure frontend: no WASM host import.
     MediaControl,
     /// Permission to call `ari::media_services()` — returns the canonical ids
-    /// of installed music services. Host-import capability (needs the WASM
-    /// import); granted only by hosts that implement it.
+    /// of installed music services — and `ari::media_service_details()`,
+    /// which adds the ones the host plays in the browser. Host-import
+    /// capability (needs the WASM import); granted only by hosts that
+    /// implement it.
     MediaServices,
     /// Permission to emit a critical, full-takeover alert — one that breaks
     /// through Do Not Disturb and takes over the locked screen (the timer's
@@ -1471,6 +1478,7 @@ impl ConfigField {
             required: raw.required,
             default: raw.default.clone(),
             show_when,
+            media_service: raw.media_service.clone().filter(|id| !id.is_empty()),
             validate: raw.validate,
             depends_on: raw.depends_on.clone(),
             help_text: raw.help_text.clone(),
@@ -1744,6 +1752,8 @@ struct RawConfigField {
     default: Option<String>,
     #[serde(default)]
     show_when: Option<RawShowWhen>,
+    #[serde(default)]
+    media_service: Option<String>,
     #[serde(default)]
     options: Vec<RawSelectOption>,
     #[serde(default)]
@@ -3576,6 +3586,42 @@ metadata:
         assert_eq!(cal_sw.equals, vec!["calendar".to_string(), "both".to_string()]);
         let task_sw = ari.settings[2].show_when.as_ref().unwrap();
         assert_eq!(task_sw.equals, vec!["tasks".to_string()]);
+    }
+
+    #[test]
+    fn a_field_can_belong_to_a_music_service() {
+        let src = r#"---
+name: music
+description: Plays music.
+metadata:
+  ari:
+    id: dev.heyari.music
+    version: "0.1.0"
+    engine: ">=0.3"
+    matching:
+      patterns: [{ keywords: [play], weight: 1 }]
+    examples:
+      - text: "play one"
+      - text: "play two"
+      - text: "play three"
+      - text: "play four"
+      - text: "play five"
+    settings:
+      - key: default_service
+        label: Default music service
+        type: text
+      - key: spotify_client_id
+        label: Spotify Client ID
+        type: text
+        media_service: spotify
+    wasm:
+      module: skill.wasm
+---
+"#;
+        let sf = Skillfile::parse(src, None).expect("must parse");
+        let ari = sf.ari_extension.unwrap();
+        assert_eq!(ari.settings[0].media_service, None);
+        assert_eq!(ari.settings[1].media_service.as_deref(), Some("spotify"));
     }
 
     #[test]

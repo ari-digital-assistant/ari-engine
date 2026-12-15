@@ -607,7 +607,7 @@ impl LocationProvider for ForeignLocationProviderAdapter {
     }
 }
 
-struct ForeignMediaServicesProviderAdapter(Arc<dyn FfiMediaServicesProvider>);
+pub(crate) struct ForeignMediaServicesProviderAdapter(pub(crate) Arc<dyn FfiMediaServicesProvider>);
 
 impl MediaServicesProvider for ForeignMediaServicesProviderAdapter {
     fn installed_services(&self) -> Vec<String> {

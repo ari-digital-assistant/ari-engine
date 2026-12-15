@@ -305,12 +305,42 @@ impl LocationProvider for NullLocationProvider {
 
 // ── Media services ───────────────────────────────────────────────────────
 
-/// Host-supplied list of which music services are installed. Returns the
-/// canonical ids the host recognises AND finds installed (e.g. `"spotify"`,
+/// Host-supplied list of which music services this device can play. Returns
+/// the canonical ids the host recognises (e.g. `"spotify"`,
 /// `"youtube_music"`). The engine treats the ids as opaque; the mapping from
 /// id to package/app lives entirely on the host side.
 pub trait MediaServicesProvider: Send + Sync {
+    /// The services with an app installed here.
     fn installed_services(&self) -> Vec<String>;
+
+    /// The services with no app here that the host plays in the browser
+    /// instead, such as Tidal on Linux, which has no app. None by default.
+    fn web_services(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Every service the host can play: the apps, then the web ones.
+    fn available(&self) -> Vec<MediaService> {
+        let mut available: Vec<MediaService> = self
+            .installed_services()
+            .into_iter()
+            .map(|id| MediaService { id, web: false })
+            .collect();
+        for id in self.web_services() {
+            if !available.iter().any(|service| service.id == id) {
+                available.push(MediaService { id, web: true });
+            }
+        }
+        available
+    }
+}
+
+/// A music service the host can play, and whether it plays in the browser
+/// rather than an app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaService {
+    pub id: String,
+    pub web: bool,
 }
 
 /// Default for hosts without a media implementation (CLI, tests): nothing
@@ -714,6 +744,26 @@ mod tests {
     fn null_media_services_provider_is_empty() {
         let p = NullMediaServicesProvider;
         assert!(p.installed_services().is_empty());
+        assert!(p.available().is_empty());
+    }
+
+    #[test]
+    fn available_media_services_are_the_apps_then_the_web_ones() {
+        struct Some2;
+        impl MediaServicesProvider for Some2 {
+            fn installed_services(&self) -> Vec<String> {
+                vec!["spotify".into(), "apple_music".into()]
+            }
+            // An app here as well: it plays in the app.
+            fn web_services(&self) -> Vec<String> {
+                vec!["tidal".into(), "spotify".into()]
+            }
+        }
+        let service = |id: &str, web| MediaService { id: id.into(), web };
+        assert_eq!(
+            Some2.available(),
+            vec![service("spotify", false), service("apple_music", false), service("tidal", true)]
+        );
     }
 
     #[test]

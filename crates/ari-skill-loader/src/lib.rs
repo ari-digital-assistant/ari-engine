@@ -53,7 +53,7 @@ pub use platform_capabilities::{
     InsertCalendarEventParams, InsertTaskParams,
     LiveConversationsProvider, LocalClock, LocalTimeComponents, LocaleProvider,
     LocationProvider, LocationResult,
-    LocationStatus, MediaServicesProvider, NullAuthorizeProvider, NullCalendarProvider,
+    LocationStatus, MediaService, MediaServicesProvider, NullAuthorizeProvider, NullCalendarProvider,
     NullContactsProvider, NullLiveConversationsProvider, NullLocationProvider, NullMediaServicesProvider, NullSettingWriter,
     NullTasksProvider,
     SettingWriter, TaskList, TaskRow, TasksProvider, UtcLocalClock,

@@ -138,6 +138,7 @@ const HOST_IMPORT_CAPABILITY_TABLE: &[(&str, Option<Capability>)] = &[
     ("calendar_query_in_range", Some(Capability::Calendar)),
     ("location_current", Some(Capability::Location)),
     ("media_services", Some(Capability::MediaServices)),
+    ("media_service_details", Some(Capability::MediaServices)),
     ("contacts_permission_granted", Some(Capability::Contacts)),
     ("contacts_lookup", Some(Capability::Contacts)),
     ("live_conversations", Some(Capability::Reply)),
@@ -1136,6 +1137,13 @@ impl WasmSkill {
                     "ari",
                     "media_services",
                     |mut caller: Caller<'_, StoreData>| -> i64 { media_services_impl(&mut caller) },
+                )
+                .map_err(|e| WasmError::Compile(e.to_string()))?;
+            linker
+                .func_wrap(
+                    "ari",
+                    "media_service_details",
+                    |mut caller: Caller<'_, StoreData>| -> i64 { media_service_details_impl(&mut caller) },
                 )
                 .map_err(|e| WasmError::Compile(e.to_string()))?;
         }
@@ -2154,6 +2162,34 @@ fn media_services_impl(caller: &mut Caller<'_, StoreData>) -> i64 {
     write_response(caller, memory, &json)
 }
 
+fn media_service_details_impl(caller: &mut Caller<'_, StoreData>) -> i64 {
+    let memory = match caller.get_export("memory") {
+        Some(wasmtime::Extern::Memory(m)) => m,
+        _ => return 0,
+    };
+    let provider = match caller.data().media_services_provider.clone() {
+        Some(p) => p,
+        None => return 0,
+    };
+    let json = media_service_details_json(provider.as_ref());
+    write_response(caller, memory, &json)
+}
+
+/// Every service the host can play, as the `media_service_details` import
+/// answers: `[{"id": "spotify", "web": false}, {"id": "tidal", "web": true}]`.
+/// `media_services` stays the apps alone, so a skill written before web
+/// services existed never picks one it can't play.
+fn media_service_details_json(provider: &dyn crate::platform_capabilities::MediaServicesProvider) -> String {
+    serde_json::Value::Array(
+        provider
+            .available()
+            .into_iter()
+            .map(|service| serde_json::json!({ "id": service.id, "web": service.web }))
+            .collect(),
+    )
+    .to_string()
+}
+
 fn calendar_list_calendars_impl(caller: &mut Caller<'_, StoreData>) -> i64 {
     let memory = match caller.get_export("memory") {
         Some(wasmtime::Extern::Memory(m)) => m,
@@ -3093,6 +3129,7 @@ mod tests {
             required: false,
             default: None,
             show_when: None,
+            media_service: None,
             validate: false,
             depends_on: vec![],
             help_text: None,
@@ -4467,6 +4504,27 @@ mod tests {
             .iter()
             .find(|(name, _)| *name == "media_services");
         assert_eq!(found, Some(&("media_services", Some(Capability::MediaServices))));
+        let found = HOST_IMPORT_CAPABILITY_TABLE
+            .iter()
+            .find(|(name, _)| *name == "media_service_details");
+        assert_eq!(found, Some(&("media_service_details", Some(Capability::MediaServices))));
+    }
+
+    #[test]
+    fn media_service_details_say_which_play_in_the_browser() {
+        struct Here;
+        impl crate::platform_capabilities::MediaServicesProvider for Here {
+            fn installed_services(&self) -> Vec<String> {
+                vec!["spotify".into()]
+            }
+            fn web_services(&self) -> Vec<String> {
+                vec!["tidal".into()]
+            }
+        }
+        assert_eq!(
+            super::media_service_details_json(&Here),
+            r#"[{"id":"spotify","web":false},{"id":"tidal","web":true}]"#
+        );
     }
 }
 

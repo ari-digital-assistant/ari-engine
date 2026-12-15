@@ -64,6 +64,9 @@ pub struct SettingField {
     /// `show_when_equals`.
     pub show_when_key: Option<String>,
     pub show_when_equals: Vec<String>,
+    /// The music service the field belongs to, such as `spotify` for its
+    /// Client ID, for a frontend to show it with that service.
+    pub media_service: Option<String>,
     /// Other field keys whose committed values this field's
     /// `dynamic_select`/`validate` query depends on. A change to any of them
     /// (when all are non-empty) re-runs the query.
@@ -91,6 +94,20 @@ pub struct SettingOption {
 
 /// `fields` as a settings screen draws them, with `skill_id`'s current values
 /// from `store`.
+/// `fields` less those belonging to a music service the host can't play.
+/// `available` is the services it can, asked only when a field belongs to
+/// one, since a host may take a moment to answer.
+pub fn playable_fields(fields: Vec<ConfigField>, available: impl FnOnce() -> Vec<String>) -> Vec<ConfigField> {
+    if fields.iter().all(|field| field.media_service.is_none()) {
+        return fields;
+    }
+    let available = available();
+    fields
+        .into_iter()
+        .filter(|field| field.media_service.as_ref().is_none_or(|id| available.contains(id)))
+        .collect()
+}
+
 pub fn setting_fields(skill_id: &str, fields: &[ConfigField], store: &SettingsStore) -> Vec<SettingField> {
     fields
         .iter()
@@ -128,6 +145,7 @@ pub fn setting_fields(skill_id: &str, fields: &[ConfigField], store: &SettingsSt
                 },
                 show_when_key: field.show_when.as_ref().map(|s| s.key.clone()),
                 show_when_equals: field.show_when.as_ref().map(|s| s.equals.clone()).unwrap_or_default(),
+                media_service: field.media_service.clone(),
                 depends_on: field.depends_on.clone(),
                 validate: field.validate,
                 help_text: field.help_text.clone(),
@@ -162,6 +180,7 @@ mod tests {
             required: false,
             default: None,
             show_when: None,
+            media_service: None,
             validate: false,
             depends_on: Vec::new(),
             help_text: None,
@@ -196,6 +215,26 @@ mod tests {
         assert_eq!(shown[1].field_type, "secret");
         assert_eq!(shown[1].current_value.as_deref(), Some("••••••••"));
         assert_eq!(shown[2].current_value, None);
+    }
+
+    #[test]
+    fn a_field_shows_only_while_its_music_service_can_play() {
+        let mut client_id = field("spotify_client_id", ConfigFieldType::Text);
+        client_id.media_service = Some("spotify".into());
+        let fields = vec![field("default_service", ConfigFieldType::Text), client_id];
+        let keys = |fields: Vec<ConfigField>| fields.into_iter().map(|f| f.key).collect::<Vec<_>>();
+        assert_eq!(
+            keys(playable_fields(fields.clone(), || vec!["spotify".into()])),
+            ["default_service", "spotify_client_id"]
+        );
+        assert_eq!(keys(playable_fields(fields, || vec!["tidal".into()])), ["default_service"]);
+    }
+
+    #[test]
+    fn the_host_is_not_asked_when_no_field_belongs_to_a_service() {
+        let fields = vec![field("room", ConfigFieldType::Text)];
+        let shown = playable_fields(fields, || panic!("asked the host for nothing"));
+        assert_eq!(shown.len(), 1);
     }
 
     #[test]

@@ -18,7 +18,8 @@ use ari_runtime::skills::{self, BrowseEntry, InstalledSkill, SkillManifest, Skil
 use crate::assistant_registry::FfiConfigField;
 use crate::settings_store::SkillSettingsStore;
 
-use crate::android_load_options;
+use crate::{FfiMediaServicesProvider, ForeignMediaServicesProviderAdapter, android_load_options};
+use ari_skill_loader::LoadOptions;
 use std::path::PathBuf;
 use std::sync::Arc;
 use thiserror::Error;
@@ -278,17 +279,20 @@ impl SkillRegistry {
     /// Android (`context.filesDir`). `settings_store` is the shared
     /// in-memory mirror of per-skill settings — typically the same
     /// instance also handed to [`crate::AssistantRegistry::new`].
+    /// `media_services` is the one the engine gets: a skill's settings
+    /// leave out those for a music service the phone can't play.
     #[uniffi::constructor]
     pub fn new(
         skill_store_dir: String,
         storage_dir: String,
         settings_store: Arc<SkillSettingsStore>,
+        media_services: Arc<dyn FfiMediaServicesProvider>,
     ) -> Result<Arc<Self>, FfiRegistryError> {
-        let inner = skills::SkillRegistry::open(
-            PathBuf::from(skill_store_dir),
-            android_load_options(&storage_dir),
-            settings_store.inner.clone(),
-        )?;
+        let options = LoadOptions {
+            media_services_provider: Arc::new(ForeignMediaServicesProviderAdapter(media_services)),
+            ..android_load_options(&storage_dir)
+        };
+        let inner = skills::SkillRegistry::open(PathBuf::from(skill_store_dir), options, settings_store.inner.clone())?;
         Ok(Arc::new(Self { inner, settings_store }))
     }
 
@@ -517,10 +521,17 @@ mod tests {
         // backing map.
         let base = std::env::temp_dir().join(format!("ari-ffi-registry-test-setting-{}", std::process::id()));
         let store = SkillSettingsStore::new();
+        struct NoMusic;
+        impl FfiMediaServicesProvider for NoMusic {
+            fn installed_services(&self) -> Vec<String> {
+                Vec::new()
+            }
+        }
         let reg = SkillRegistry::new(
             base.join("skills").to_string_lossy().into_owned(),
             base.join("storage").to_string_lossy().into_owned(),
             store.clone(),
+            Arc::new(NoMusic),
         )
         .unwrap();
         reg.set_skill_setting(

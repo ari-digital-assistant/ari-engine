@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Music services a device plays in the browser. A host's `MediaServicesProvider` can name
+  `web_services` it has no app for, and the new `media_service_details` import tells a
+  skill every service it can play and which of those open in the browser.
+  `media_services` stays the apps alone, so older skills never pick one they can't play.
+  A setting can belong to a service (`media_service: spotify`) and is left out while the
+  device can't play it, so the FFI `SkillRegistry` now takes the `FfiMediaServicesProvider`
+  too. `SettingField` carries the service, for a frontend to show the field with it.
 - `ari-devices`, the start of paired devices (`docs/superpowers/specs/2026-12-02-paired-devices-design.md`):
   each device's key pair; pairing by a QR code's one-time secret over Noise `IKpsk1`,
   either way round, the device already in a group bringing the other in; pairing two
