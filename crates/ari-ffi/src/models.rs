@@ -1,7 +1,9 @@
-//! [`ari_voice::stt_models`] and [`ari_core::model_manifest`] across the
-//! UniFFI boundary: the speech-to-text models on offer, which serves which
-//! language, and the manifests models are downloaded by.
+//! [`ari_voice::stt_models`], [`ari_core::llm_models`] and
+//! [`ari_core::model_manifest`] across the UniFFI boundary: the speech-to-text
+//! models on offer, which serves which language, the on-device assistant's
+//! models, and the manifests models are downloaded by.
 
+use ari_core::llm_models::{self, LlmModel};
 use ari_core::model_manifest::{ManifestFile, ModelManifest};
 use ari_voice::stt_models::{self, SttModel};
 use thiserror::Error;
@@ -61,6 +63,45 @@ pub fn stt_retired_ids() -> Vec<String> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiLlmModel {
+    pub id: String,
+    pub tier: String,
+    pub total_bytes: i64,
+    pub installed_bytes: i64,
+    pub runtime_bytes: i64,
+    pub file_name: String,
+    pub download_url: String,
+    pub manifest_url: String,
+    pub speed: u8,
+    pub accuracy: u8,
+    pub legacy_file_name: Option<String>,
+}
+
+impl From<LlmModel> for FfiLlmModel {
+    fn from(m: LlmModel) -> Self {
+        Self {
+            id: m.id.to_string(),
+            tier: m.tier.to_string(),
+            total_bytes: m.total_bytes as i64,
+            installed_bytes: m.installed_bytes as i64,
+            runtime_bytes: m.runtime_bytes as i64,
+            file_name: m.file_name.to_string(),
+            download_url: m.download_url.to_string(),
+            manifest_url: m.manifest_url.to_string(),
+            speed: m.speed,
+            accuracy: m.accuracy,
+            legacy_file_name: m.legacy_file_name.map(str::to_string),
+        }
+    }
+}
+
+/// Every model the on-device assistant offers, smallest tier first.
+#[uniffi::export]
+pub fn llm_models() -> Vec<FfiLlmModel> {
+    llm_models::ALL.into_iter().map(Into::into).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiModelManifest {
     pub version: String,
     pub released_at: Option<String>,
@@ -115,6 +156,18 @@ mod tests {
         assert_eq!(stt_on_device_for("it".into(), Some("kroko-2025-08-06".into())).id, "parakeet-ultra-int8-2026-11");
         assert_eq!(stt_on_device_choices("en-GB".into()).len(), 2);
         assert_eq!(stt_retired_ids(), ["nemotron-0.6b-int8-2026-01-14"]);
+    }
+
+    #[test]
+    fn the_assistant_models_cross_with_their_tiers_and_figures() {
+        let models = llm_models();
+        assert_eq!(
+            models.iter().map(|m| (m.id.as_str(), m.tier.as_str())).collect::<Vec<_>>(),
+            [("gemma3-1b-q4", "small"), ("gemma4-e2b-q4", "medium"), ("gemma4-e4b-q4", "large")]
+        );
+        assert_eq!(models[2].runtime_bytes, 3_145_000_000);
+        assert_eq!((models[2].speed, models[2].accuracy), (2, 5));
+        assert_eq!(models[1].legacy_file_name.as_deref(), Some("gemma-4-E2B-it-Q4_K_M.gguf"));
     }
 
     #[test]

@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ari_llm::set_library_path`, for a host that keeps `liblitert-lm.so` beside its own
+  binary rather than on the loader's search path, as the voice libraries already allow.
+  The desktop app uses Google's prebuilt Linux library this way.
+- The on-device assistant's models (`ari_core::llm_models`, `llm_models` over the FFI):
+  each tier's file, download and manifest links, sizes, measured memory and its speed
+  and accuracy marks. Moved from ari-android's `LlmModel.kt`, so the desktop app offers
+  the same three.
 - Music services a device plays in the browser. A host's `MediaServicesProvider` can name
   `web_services` it has no app for, and the new `media_service_details` import tells a
   skill every service it can play and which of those open in the browser.

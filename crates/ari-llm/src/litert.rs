@@ -6,8 +6,9 @@
 //! It is reached through its C API, `liblitert-lm.so`, opened at run time
 //! rather than linked: the library has no SONAME, so Android's linker refuses
 //! any binary linked against its versioned symbols. On Android the app ships
-//! it next to `libari_ffi.so`, where the bare name finds it; elsewhere it has
-//! to be on the loader's search path (`LD_LIBRARY_PATH`).
+//! it next to `libari_ffi.so`, where the bare name finds it; elsewhere the
+//! host names the file with [`set_library_path`], or it has to be on the
+//! loader's search path (`LD_LIBRARY_PATH`).
 //!
 //! Each question runs in a fresh conversation, as each llama.cpp question
 //! runs in a fresh context: the system prompt and history go in as the
@@ -15,7 +16,7 @@
 //! the model file, wraps them.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, OnceLock};
 
 use crate::{Accelerator, Generation};
@@ -85,14 +86,27 @@ ari_native::c_api! {
     }
 }
 
+static LIBRARY_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// Open the library from `path` instead of the loader's search path. For hosts
+/// that keep it elsewhere, such as beside a desktop app's binary. Only the
+/// first call counts, and only if it comes before the first model loads;
+/// returns whether it took.
+pub fn set_library_path(path: PathBuf) -> bool {
+    LIBRARY_PATH.set(path).is_ok()
+}
+
 /// The library, opened once per process. The error says why it couldn't be.
 fn api() -> Result<&'static Api, String> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     API.get_or_init(|| {
+        let name = LIBRARY_PATH
+            .get()
+            .map_or_else(|| "liblitert-lm.so".into(), |p| p.as_os_str().to_owned());
         // SAFETY: loading runs the library's initialisers, which have no
         // preconditions; the version check below comes before any other call.
-        let library = unsafe { ari_native::libloading::Library::new("liblitert-lm.so") }
-            .map_err(|e| format!("can't open liblitert-lm.so: {e}"))?;
+        let library = unsafe { ari_native::libloading::Library::new(&name) }
+            .map_err(|e| format!("can't open {}: {e}", name.to_string_lossy()))?;
         // SAFETY: every major-1 library exports these signatures.
         let api = unsafe { Api::bind(library) }?;
         let (mut major, mut minor, mut patch) = (0, 0, 0);

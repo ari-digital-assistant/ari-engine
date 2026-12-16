@@ -14,6 +14,7 @@
 mod cpu;
 mod litert;
 pub use cpu::cpu_features;
+pub use litert::set_library_path;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -728,6 +729,14 @@ mod tests {
             SkillInfo { id: "open".into(), description: "Opens apps by name.".into() },
             SkillInfo { id: "calculator".into(), description: "Evaluates math expressions.".into() },
         ]
+    }
+
+    #[test]
+    fn every_offered_model_names_a_tier_this_crate_reads() {
+        assert_eq!(
+            ari_core::llm_models::ALL.map(|m| BuiltinTier::parse(m.tier)),
+            [Some(BuiltinTier::Small), Some(BuiltinTier::Medium), Some(BuiltinTier::Large)]
+        );
     }
 
     #[test]

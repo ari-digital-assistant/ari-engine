@@ -1,4 +1,5 @@
 pub mod envelope;
+pub mod llm_models;
 pub mod model_manifest;
 
 use serde::{Deserialize, Serialize};
