@@ -2167,7 +2167,11 @@ impl Engine {
         // configured smart-home forward beats the generic app miss. Stable sort
         // preserves registration order within each group. The first fallback
         // whose response is not `_ari_no_match` wins; otherwise we fall through
-        // to the assistant below.
+        // to the assistant below. A fallback that answers `_ari_unavailable`
+        // (Home Assistant with its server out of reach) is set aside: the
+        // question goes on to the rest and the assistant, and its reply is
+        // given only when nothing else answers.
+        let mut unavailable: Option<(Arc<dyn Skill>, Response)> = None;
         let mut fallbacks: Vec<Arc<dyn Skill>> = self
             .skills
             .iter()
@@ -2194,11 +2198,20 @@ impl Engine {
                 }
             }
             let response = skill.execute(&normalized, &exec_ctx);
-            if !Self::is_no_match_envelope(&response) {
-                trace.winner = Some(format!("fallback:{}", skill.id()));
-                let response = self.maybe_intercept_consult(skill, utterance, response);
-                return (response, Some(trace));
+            if Self::is_no_match_envelope(&response) {
+                continue;
             }
+            if Self::is_unavailable_envelope(&response) {
+                self.log(
+                    LogLevel::Info,
+                    &format!("fallback: skill={} unavailable; passing the question on", skill.id()),
+                );
+                unavailable.get_or_insert((skill, response));
+                continue;
+            }
+            trace.winner = Some(format!("fallback:{}", skill.id()));
+            let response = self.maybe_intercept_consult(skill, utterance, response);
+            return (response, Some(trace));
         }
 
         // No skill matched. Delegate to the active assistant, if any.
@@ -2335,6 +2348,13 @@ impl Engine {
                 }
             }
             None => {}
+        }
+
+        // Nothing answered, so the fallback that couldn't says why.
+        if let Some((skill, response)) = unavailable {
+            trace.winner = Some(format!("fallback:{}", skill.id()));
+            let response = self.maybe_intercept_consult(skill, utterance, response);
+            return (response, Some(trace));
         }
 
         (
@@ -2505,6 +2525,17 @@ impl Engine {
             response,
             Response::Action(v)
                 if v.get("_ari_no_match").and_then(|b| b.as_bool()).unwrap_or(false)
+        )
+    }
+
+    /// A skill that would have answered but couldn't, such as one whose
+    /// server is out of reach. Matched, its reply stands; as a fallback, it
+    /// gives way to the assistant.
+    fn is_unavailable_envelope(response: &Response) -> bool {
+        matches!(
+            response,
+            Response::Action(v)
+                if v.get("_ari_unavailable").and_then(|b| b.as_bool()).unwrap_or(false)
         )
     }
 
@@ -5794,6 +5825,99 @@ mod tests {
             Response::Text(t) => assert_eq!(t, "gated"),
             other => panic!("expected gated fallback text, got {other:?}"),
         }
+    }
+
+    /// Home Assistant with its server out of reach: it would have answered,
+    /// but couldn't. `score` matches only "turn on the lights".
+    struct Unreachable;
+    impl Skill for Unreachable {
+        fn id(&self) -> &str { "unreachable" }
+        fn specificity(&self) -> Specificity { Specificity::Low }
+        fn score(&self, input: &str, _: &SkillContext) -> f32 {
+            if input == "turn on the lights" { 1.0 } else { 0.0 }
+        }
+        fn execute(&self, _: &str, _: &SkillContext) -> Response {
+            Response::Action(serde_json::json!({
+                "v": 1, "speak": "I couldn't reach Home Assistant.", "_ari_unavailable": true
+            }))
+        }
+        fn fallback_tier(&self) -> Option<FallbackTier> {
+            Some(FallbackTier { requires_setting: None })
+        }
+    }
+
+    fn says(response: &Response) -> &str {
+        match response {
+            Response::Text(t) => t,
+            Response::Action(v) => v["speak"].as_str().unwrap_or_default(),
+            other => panic!("expected words, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unreachable_fallback_passes_the_question_to_the_assistant() {
+        // Italian takes the two-step route: the router says NONE, the
+        // fallbacks run, then the assistant answers.
+        let stub = StubAssistant::start(vec!["NONE", "Roma."]);
+        let mut engine = engine_with_named_assistant(&stub);
+        engine.set_locale("it".to_string());
+        engine.register_skill(Box::new(Unreachable));
+
+        let (resp, trace) = engine.process_input_traced("qual è la capitale d'italia");
+
+        assert_eq!(says(&resp), "Roma.");
+        assert_eq!(
+            trace.unwrap().winner,
+            Some("assistant:dev.heyari.assistant.chatgpt".to_string())
+        );
+    }
+
+    #[test]
+    fn an_unreachable_fallback_says_why_when_nothing_else_answers() {
+        let mut engine = Engine::new();
+        engine.register_skill(Box::new(Unreachable));
+
+        let (resp, trace) = engine.process_input_traced("asdf qwer");
+
+        assert_eq!(says(&resp), "I couldn't reach Home Assistant.");
+        assert_eq!(trace.unwrap().winner, Some("fallback:unreachable".to_string()));
+    }
+
+    #[test]
+    fn the_next_fallback_answers_after_an_unreachable_one() {
+        struct Answers;
+        impl Skill for Answers {
+            fn id(&self) -> &str { "answers" }
+            fn specificity(&self) -> Specificity { Specificity::Low }
+            fn score(&self, _: &str, _: &SkillContext) -> f32 { 0.0 }
+            fn execute(&self, _: &str, _: &SkillContext) -> Response {
+                Response::Text("answered".to_string())
+            }
+            fn fallback_tier(&self) -> Option<FallbackTier> {
+                Some(FallbackTier { requires_setting: None })
+            }
+        }
+        let mut engine = Engine::new();
+        engine.register_skill(Box::new(Unreachable));
+        engine.register_skill(Box::new(Answers));
+
+        let (resp, trace) = engine.process_input_traced("asdf qwer");
+
+        assert_eq!(says(&resp), "answered");
+        assert_eq!(trace.unwrap().winner, Some("fallback:answers".to_string()));
+    }
+
+    #[test]
+    fn a_matched_skill_that_is_unreachable_says_so() {
+        // The assistant can't switch lights on, so it isn't asked.
+        let stub = StubAssistant::start(vec![]);
+        let mut engine = engine_with_named_assistant(&stub);
+        engine.register_skill(Box::new(Unreachable));
+
+        let (resp, _) = engine.process_input_traced("turn on the lights");
+
+        assert_eq!(says(&resp), "I couldn't reach Home Assistant.");
+        assert_eq!(stub.request_count(), 0);
     }
 
     #[test]

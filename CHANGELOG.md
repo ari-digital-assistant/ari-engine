@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each tier's file, download and manifest links, sizes, measured memory and its speed
   and accuracy marks. Moved from ari-android's `LlmModel.kt`, so the desktop app offers
   the same three.
+- `_ari_unavailable` in a skill's reply: it would have answered, but couldn't, such as
+  Home Assistant with its server out of reach. Matched, the reply stands. As a fallback
+  for something no skill claimed, it gives way to the next fallback and the assistant,
+  and is said only when nothing else answers. Before, an offline Home Assistant answered
+  every general question with "I couldn't reach Home Assistant."
 - Music services a device plays in the browser. A host's `MediaServicesProvider` can name
   `web_services` it has no app for, and the new `media_service_details` import tells a
   skill every service it can play and which of those open in the browser.
