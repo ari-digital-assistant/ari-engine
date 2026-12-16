@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- What an empty conversation shows (`ari_engine::welcome`, `welcome` over the FFI): bare
+  until a skill other than an assistant is installed, then a greeting by part of the day
+  and by name once a remembered fact gives it, and suggestions from the installed skills'
+  first examples that have no slots to fill. Moved from ari-android's `EmptyStateLogic.kt`,
+  so the desktop app shows the same; Android offered "{minutes}" and the like as written.
 - `ari_llm::set_library_path`, for a host that keeps `liblitert-lm.so` beside its own
   binary rather than on the loader's search path, as the voice libraries already allow.
   The desktop app uses Google's prebuilt Linux library this way.

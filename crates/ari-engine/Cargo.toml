@@ -10,6 +10,7 @@ llm = ["dep:ari-llm"]
 ari-core = { path = "../ari-core" }
 ari-llm = { path = "../ari-llm", optional = true }
 ari-skill-loader = { path = "../ari-skill-loader" }
+regex = "1.12.3"
 serde_json = { workspace = true }
 
 [dev-dependencies]

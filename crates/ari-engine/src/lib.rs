@@ -13,6 +13,7 @@ pub mod device_handoff;
 pub mod named_assistant;
 mod plain_text;
 pub mod slash_command;
+pub mod welcome;
 #[cfg(feature = "llm")]
 mod answer_stream;
 pub use named_assistant::NamedAssistantBinding;

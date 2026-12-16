@@ -111,6 +111,87 @@ pub fn slash_commands(locale: String) -> Vec<FfiSlashCommand> {
         .collect()
 }
 
+/// An installed skill, for [`welcome`].
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiWelcomeSkill {
+    pub id: String,
+    /// The examples its manifest gives, in its order.
+    pub examples: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum FfiWelcomeFace {
+    /// No skills, or only assistants: say Ari is bare and offer the skills.
+    Bare,
+    /// A greeting, and suggestions to try.
+    Ready,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum FfiDayPart {
+    Morning,
+    Afternoon,
+    Evening,
+}
+
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum FfiSuggestion {
+    /// Offered while Ari doesn't know the user's name; the frontend words it.
+    RememberName,
+    /// A skill's own example, said as it's written.
+    Example { text: String },
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiWelcome {
+    pub face: FfiWelcomeFace,
+    /// The user's name, for the greeting.
+    pub name: Option<String>,
+    pub day_part: FfiDayPart,
+    pub suggestions: Vec<FfiSuggestion>,
+}
+
+/// What an empty conversation shows with `skills` installed,
+/// `assistant_ids` being the assistant registry's ids, `facts` remembered,
+/// at `hour` (0 to 23).
+#[uniffi::export]
+pub fn welcome(
+    skills: Vec<FfiWelcomeSkill>,
+    assistant_ids: Vec<String>,
+    facts: Vec<String>,
+    hour: u8,
+) -> FfiWelcome {
+    use ari_engine::welcome::{self, DayPart, Face, Skill, Suggestion};
+    let skills: Vec<Skill> = skills
+        .into_iter()
+        .map(|s| Skill {
+            id: s.id,
+            examples: s.examples,
+        })
+        .collect();
+    let shown = welcome::welcome(&skills, &assistant_ids, &facts, hour);
+    FfiWelcome {
+        face: match shown.face {
+            Face::Bare => FfiWelcomeFace::Bare,
+            Face::Ready => FfiWelcomeFace::Ready,
+        },
+        name: shown.name,
+        day_part: match shown.day_part {
+            DayPart::Morning => FfiDayPart::Morning,
+            DayPart::Afternoon => FfiDayPart::Afternoon,
+            DayPart::Evening => FfiDayPart::Evening,
+        },
+        suggestions: shown
+            .suggestions
+            .into_iter()
+            .map(|s| match s {
+                Suggestion::RememberName => FfiSuggestion::RememberName,
+                Suggestion::Example(text) => FfiSuggestion::Example { text },
+            })
+            .collect(),
+    }
+}
+
 /// WASM-skill log level, mirrored from [`ari_skill_loader::LogLevel`] for
 /// the UniFFI boundary. The engine's own `LogLevel` isn't exportable
 /// directly because UniFFI types can't derive outside the FFI crate.

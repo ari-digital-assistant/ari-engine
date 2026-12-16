@@ -119,6 +119,7 @@ dependencies = [
  "ari-llm",
  "ari-skill-loader",
  "ari-skills",
+ "regex",
  "serde_json",
 ]
 
