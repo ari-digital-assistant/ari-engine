@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `display_name` and `starter` in a skill's manifest, each translated per
+  `SKILL.{locale}.md`. `display_name` is the name people see ("Home Assistant",
+  "ChatGPT") where `name` stays the identifier; skill, browse, update and assistant
+  records carry it, falling back to `name`, and the validator puts it in the registry
+  index. `starter` is the phrase an empty conversation offers, such as "set a timer for
+  5 minutes", and can't have `{slots}`.
+- The empty conversation's suggestions prefer each skill's `starter` over its first
+  example, and rotate: `welcome` takes a seed, so a different few skills show each time
+  rather than always the first four. "Remember my name" stays first until Ari knows it.
 - What an empty conversation shows (`ari_engine::welcome`, `welcome` over the FFI): bare
   until a skill other than an assistant is installed, then a greeting by part of the day
   and by name once a remembered fact gives it, and suggestions from the installed skills'

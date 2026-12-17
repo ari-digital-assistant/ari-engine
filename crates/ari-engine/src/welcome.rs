@@ -1,8 +1,8 @@
 //! What an empty conversation shows. Ari is bare until a skill other than an
 //! assistant is installed, and then it greets the user, by name once a
 //! remembered fact gives it, and suggests what to ask from the installed
-//! skills' own examples. Frontends gather the skills and facts, word it in
-//! their language, and draw it.
+//! skills' own phrases, a different few each time. Frontends gather the
+//! skills and facts, word it in their language, and draw it.
 
 use std::sync::LazyLock;
 
@@ -28,6 +28,8 @@ pub struct Skill {
     pub id: String,
     /// The examples its manifest gives, in its order.
     pub examples: Vec<String>,
+    /// The phrase its manifest offers an empty conversation, if any.
+    pub starter: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +62,7 @@ impl DayPart {
 pub enum Suggestion {
     /// Offered while Ari doesn't know the user's name; the frontend words it.
     RememberName,
-    /// A skill's own example, said as it's written.
+    /// A skill's own phrase, said as it's written.
     Example(String),
 }
 
@@ -74,12 +76,20 @@ pub struct Welcome {
 }
 
 /// What an empty conversation shows with `skills` installed, `assistants`
-/// being the assistant registry's ids, `facts` remembered, at `hour`.
-pub fn welcome(skills: &[Skill], assistants: &[String], facts: &[String], hour: u8) -> Welcome {
+/// being the assistant registry's ids, `facts` remembered, at `hour`. `seed`
+/// picks which skills are suggested when there are more than fit: pass a new
+/// random one each time the empty conversation shows.
+pub fn welcome(
+    skills: &[Skill],
+    assistants: &[String],
+    facts: &[String],
+    hour: u8,
+    seed: u64,
+) -> Welcome {
     let name = user_name(facts);
     Welcome {
         face: face(skills, assistants),
-        suggestions: suggestions(skills, name.is_none(), MAX_SUGGESTIONS),
+        suggestions: suggestions(skills, name.is_none(), MAX_SUGGESTIONS, seed),
         name,
         day_part: DayPart::at(hour),
     }
@@ -105,21 +115,44 @@ fn face(skills: &[Skill], assistants: &[String]) -> Face {
     }
 }
 
-/// Each skill's first example that has nothing to fill in, after a way to
-/// give the name when Ari has none, up to `max`. Examples with slots, such as
-/// "set a timer for {minutes} minutes", can't be sent as they're written.
-fn suggestions(skills: &[Skill], ask_name: bool, max: usize) -> Vec<Suggestion> {
+/// One phrase from each skill, in an order shuffled by `seed`, after a way to
+/// give the name when Ari has none, up to `max`.
+fn suggestions(skills: &[Skill], ask_name: bool, max: usize, seed: u64) -> Vec<Suggestion> {
+    let mut phrases: Vec<&String> = skills.iter().filter_map(phrase).collect();
+    shuffle(&mut phrases, seed);
     ask_name
         .then_some(Suggestion::RememberName)
         .into_iter()
-        .chain(
-            skills
-                .iter()
-                .filter_map(|skill| skill.examples.iter().find(|e| !e.contains('{')))
-                .map(|example| Suggestion::Example(example.clone())),
-        )
+        .chain(phrases.into_iter().map(|p| Suggestion::Example(p.clone())))
         .take(max)
         .collect()
+}
+
+/// The skill's starter, or else its first example with nothing to fill in.
+/// Examples with slots, such as "set a timer for {minutes} minutes", can't be
+/// sent as they're written.
+fn phrase(skill: &Skill) -> Option<&String> {
+    skill
+        .starter
+        .as_ref()
+        .or_else(|| skill.examples.iter().find(|e| !e.contains('{')))
+}
+
+/// Fisher-Yates, driven by splitmix64: the same seed always gives the same
+/// order, which keeps the tests steady.
+fn shuffle<T>(items: &mut [T], seed: u64) {
+    let mut state = seed;
+    let mut next = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    for i in (1..items.len()).rev() {
+        let j = (next() % (i as u64 + 1)) as usize;
+        items.swap(i, j);
+    }
 }
 
 #[cfg(test)]
@@ -134,7 +167,25 @@ mod tests {
         Skill {
             id: id.to_string(),
             examples: examples.iter().map(|e| e.to_string()).collect(),
+            starter: None,
         }
+    }
+
+    fn with_starter(id: &str, starter: &str, examples: &[&str]) -> Skill {
+        Skill {
+            starter: Some(starter.to_string()),
+            ..skill(id, examples)
+        }
+    }
+
+    fn texts(suggestions: &[Suggestion]) -> Vec<&str> {
+        suggestions
+            .iter()
+            .filter_map(|s| match s {
+                Suggestion::Example(text) => Some(text.as_str()),
+                Suggestion::RememberName => None,
+            })
+            .collect()
     }
 
     fn assistants() -> Vec<String> {
@@ -199,17 +250,55 @@ mod tests {
             skill("weather", &["what's the weather?", "weather in tokyo"]),
             skill("reminder", &["set a reminder"]),
         ];
-        assert_eq!(
-            suggestions(&skills, false, 4),
-            vec![
-                Suggestion::Example("what's the weather?".into()),
-                Suggestion::Example("set a reminder".into())
-            ]
-        );
+        let suggested = suggestions(&skills, false, 4, 7);
+        let mut offered = texts(&suggested);
+        offered.sort();
+        assert_eq!(offered, vec!["set a reminder", "what's the weather?"]);
         let skills = [skill("a", &["a"]), skill("b", &["b"]), skill("c", &["c"])];
+        let offered = suggestions(&skills, true, 2, 7);
+        assert_eq!(offered.len(), 2);
+        assert_eq!(offered[0], Suggestion::RememberName);
+    }
+
+    #[test]
+    fn a_skills_starter_comes_before_its_examples() {
+        let skills = [with_starter(
+            "timer",
+            "set a timer for 5 minutes",
+            &["what timers do i have"],
+        )];
         assert_eq!(
-            suggestions(&skills, true, 2),
-            vec![Suggestion::RememberName, Suggestion::Example("a".into())]
+            texts(&suggestions(&skills, false, 4, 1)),
+            vec!["set a timer for 5 minutes"]
+        );
+    }
+
+    #[test]
+    fn every_skill_gets_its_turn_when_more_than_fit() {
+        let skills: Vec<Skill> = (0..8)
+            .map(|i| skill(&format!("s{i}"), &[&format!("phrase {i}")]))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        for seed in 0..50 {
+            let offered = suggestions(&skills, true, MAX_SUGGESTIONS, seed);
+            assert_eq!(offered.len(), MAX_SUGGESTIONS);
+            assert_eq!(offered[0], Suggestion::RememberName);
+            let picked = texts(&offered);
+            let unique: std::collections::HashSet<_> = picked.iter().collect();
+            assert_eq!(unique.len(), picked.len(), "a skill is offered once");
+            seen.extend(picked.into_iter().map(String::from));
+        }
+        assert_eq!(seen.len(), skills.len(), "every skill shows up over time");
+    }
+
+    #[test]
+    fn the_same_seed_gives_the_same_suggestions() {
+        let skills: Vec<Skill> = (0..8)
+            .map(|i| skill(&format!("s{i}"), &[&format!("phrase {i}")]))
+            .collect();
+        assert_eq!(
+            suggestions(&skills, false, 4, 42),
+            suggestions(&skills, false, 4, 42)
         );
     }
 
@@ -223,7 +312,7 @@ mod tests {
             skill("reminder", &["remind me to {text} {when}"]),
         ];
         assert_eq!(
-            suggestions(&skills, false, 4),
+            suggestions(&skills, false, 4, 3),
             vec![Suggestion::Example("what timers do i have".into())]
         );
     }
@@ -231,9 +320,9 @@ mod tests {
     #[test]
     fn giving_the_name_comes_first_until_ari_knows_it() {
         let skills = [skill("reminder", &["set a reminder"])];
-        let unknown = welcome(&skills, &assistants(), &[], 9);
+        let unknown = welcome(&skills, &assistants(), &[], 9, 5);
         assert_eq!(unknown.suggestions[0], Suggestion::RememberName);
-        let known = welcome(&skills, &assistants(), &facts(&["my name is Keith"]), 9);
+        let known = welcome(&skills, &assistants(), &facts(&["my name is Keith"]), 9, 5);
         assert_eq!(known.name.as_deref(), Some("Keith"));
         assert_eq!(
             known.suggestions,

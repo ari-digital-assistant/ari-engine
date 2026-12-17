@@ -117,6 +117,8 @@ pub struct FfiWelcomeSkill {
     pub id: String,
     /// The examples its manifest gives, in its order.
     pub examples: Vec<String>,
+    /// The phrase its manifest offers an empty conversation, if any.
+    pub starter: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
@@ -153,13 +155,15 @@ pub struct FfiWelcome {
 
 /// What an empty conversation shows with `skills` installed,
 /// `assistant_ids` being the assistant registry's ids, `facts` remembered,
-/// at `hour` (0 to 23).
+/// at `hour` (0 to 23). Pass a new random `seed` each time the empty
+/// conversation shows, so the suggestions rotate through the skills.
 #[uniffi::export]
 pub fn welcome(
     skills: Vec<FfiWelcomeSkill>,
     assistant_ids: Vec<String>,
     facts: Vec<String>,
     hour: u8,
+    seed: u64,
 ) -> FfiWelcome {
     use ari_engine::welcome::{self, DayPart, Face, Skill, Suggestion};
     let skills: Vec<Skill> = skills
@@ -167,9 +171,10 @@ pub fn welcome(
         .map(|s| Skill {
             id: s.id,
             examples: s.examples,
+            starter: s.starter,
         })
         .collect();
-    let shown = welcome::welcome(&skills, &assistant_ids, &facts, hour);
+    let shown = welcome::welcome(&skills, &assistant_ids, &facts, hour, seed);
     FfiWelcome {
         face: match shown.face {
             Face::Bare => FfiWelcomeFace::Bare,

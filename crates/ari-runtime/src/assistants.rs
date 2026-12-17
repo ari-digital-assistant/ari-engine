@@ -66,6 +66,9 @@ fn parse_builtin_assistant() -> (String, String, String, AssistantManifest, Stri
 pub struct Assistant {
     pub id: String,
     pub name: String,
+    /// The name people see, such as "ChatGPT": the manifest's `display_name`,
+    /// or `name` when it has none.
+    pub display_name: String,
     pub description: String,
     /// `builtin` or `api`.
     pub provider: String,
@@ -109,6 +112,7 @@ impl AssistantRegistry {
         let mut out = vec![Assistant {
             id: id.clone(),
             name: name.clone(),
+            display_name: name.clone(),
             description: description.clone(),
             provider: provider_str(manifest.provider).to_string(),
             privacy: privacy_str(manifest.privacy).to_string(),
@@ -118,6 +122,7 @@ impl AssistantRegistry {
         out.extend(community.iter().map(|entry| Assistant {
             id: entry.id.clone(),
             name: entry.name.clone(),
+            display_name: entry.display_name.clone().unwrap_or_else(|| entry.name.clone()),
             description: entry.description.clone(),
             provider: provider_str(entry.manifest.provider).to_string(),
             privacy: privacy_str(entry.manifest.privacy).to_string(),

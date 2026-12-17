@@ -69,6 +69,9 @@ pub struct SkillUpdate {
     pub installed_version: String,
     pub available_version: String,
     pub name: String,
+    /// The name people see, such as "Home Assistant": the manifest's
+    /// `display_name`, or `name` when it has none.
+    pub display_name: String,
     pub description: String,
 }
 
@@ -79,6 +82,10 @@ pub struct BrowseEntry {
     pub id: String,
     pub version: String,
     pub name: String,
+    /// The name people see, such as "Home Assistant": the manifest's
+    /// `display_name`, or `name` when it has none. A locale's own is in
+    /// `localizations`.
+    pub display_name: String,
     pub description: String,
     /// `skill` or `assistant`.
     pub skill_type: String,
@@ -91,10 +98,24 @@ pub struct BrowseEntry {
     /// load here, so it isn't offered. Empty when it would.
     pub missing_capabilities: Vec<String>,
     pub languages: Vec<String>,
-    /// Display strings per ISO 639-1 code, from every `SKILL.{locale}.md`.
-    /// English is absent: `name` and `description` carry it. Frontends fall
-    /// back to those when the user's locale has no entry.
+    /// Display strings per ISO 639-1 code, from every `SKILL.{locale}.md`,
+    /// each with its `display_name` resolved. English is absent: `name`,
+    /// `display_name` and `description` carry it. Frontends fall back to
+    /// those when the user's locale has no entry.
     pub localizations: HashMap<String, LocalizedDisplay>,
+}
+
+/// `entry`'s localizations, each with the name to show in its locale filled
+/// in, so a frontend needn't know the fallbacks.
+fn localized_display_names(entry: &IndexEntry) -> HashMap<String, LocalizedDisplay> {
+    entry
+        .localizations
+        .iter()
+        .map(|(locale, display)| {
+            let display_name = Some(entry.display_name_for_locale(locale).to_string());
+            (locale.clone(), LocalizedDisplay { display_name, ..display.clone() })
+        })
+        .collect()
 }
 
 /// A skill's manifest in full: what a detail screen shows.
@@ -103,6 +124,9 @@ pub struct SkillManifest {
     pub id: String,
     pub version: String,
     pub name: String,
+    /// The name people see, such as "Home Assistant": the manifest's
+    /// `display_name`, or `name` when it has none.
+    pub display_name: String,
     pub description: String,
     pub author: Option<String>,
     pub homepage: Option<String>,
@@ -114,6 +138,8 @@ pub struct SkillManifest {
     pub body: String,
     /// The `text` of each example the skill declares, in order.
     pub examples: Vec<String>,
+    /// The phrase an empty conversation offers to try, if the skill names one.
+    pub starter: Option<String>,
 }
 
 impl SkillManifest {
@@ -122,6 +148,7 @@ impl SkillManifest {
         Ok(Self {
             id: ext.id,
             version: ext.version,
+            display_name: ext.display_name.unwrap_or_else(|| skillfile.name.clone()),
             name: skillfile.name,
             description: skillfile.description,
             author: ext.author,
@@ -131,6 +158,7 @@ impl SkillManifest {
             languages: ext.languages,
             body: skillfile.body,
             examples: ext.examples.iter().map(|e| e.text.clone()).collect(),
+            starter: ext.starter,
         })
     }
 }
@@ -269,6 +297,7 @@ impl SkillRegistry {
                 id: u.id,
                 installed_version: u.installed_version,
                 available_version: u.available_version,
+                display_name: u.entry.display_name.unwrap_or_else(|| u.entry.name.clone()),
                 name: u.entry.name,
                 description: u.entry.description,
             })
@@ -324,8 +353,10 @@ impl SkillRegistry {
             .map(|entry| BrowseEntry {
                 missing_capabilities: entry.missing_capabilities(&self.options.host_capabilities),
                 installed: store.get(&entry.id).is_some(),
+                localizations: localized_display_names(&entry),
                 id: entry.id,
                 version: entry.version,
+                display_name: entry.display_name.unwrap_or_else(|| entry.name.clone()),
                 name: entry.name,
                 description: entry.description,
                 skill_type: entry.skill_type,
@@ -334,7 +365,6 @@ impl SkillRegistry {
                 homepage: entry.homepage,
                 capabilities: entry.capabilities,
                 languages: entry.languages,
-                localizations: entry.localizations,
             })
             .collect();
         out.sort_by(|a, b| a.id.cmp(&b.id));

@@ -156,8 +156,15 @@ fn default_skill_type() -> String {
 pub struct IndexEntry {
     pub id: String,
     pub version: String,
+    /// The skill's identifier, such as "home-assistant": its directory's name.
     pub name: String,
     pub description: String,
+    /// The English name people see, such as "Home Assistant", from the
+    /// manifest's `display_name`. None for skills without one and in indexes
+    /// published before it; [`IndexEntry::display_name_for_locale`] falls
+    /// back to `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// "skill" (default) or "assistant", mirrored from the manifest's
     /// metadata.ari.type. Defaults to "skill" for index_version:1 entries
     /// written before this field existed.
@@ -242,6 +249,9 @@ pub struct IndexEntry {
 pub struct LocalizedDisplay {
     pub name: String,
     pub description: String,
+    /// The translated `display_name`, when the locale's manifest has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 impl IndexEntry {
@@ -258,6 +268,17 @@ impl IndexEntry {
             .filter(|name| parse_capability(name).is_none_or(|cap| !host.provides(cap)))
             .cloned()
             .collect()
+    }
+
+    /// The name to show in `locale`: the translated display name, else the
+    /// English one, else the locale's `name`, else the identifier `name`.
+    pub fn display_name_for_locale(&self, locale: &str) -> &str {
+        let localized = self.localizations.get(locale);
+        localized
+            .and_then(|l| l.display_name.as_deref())
+            .or(self.display_name.as_deref())
+            .or(localized.map(|l| l.name.as_str()))
+            .unwrap_or(&self.name)
     }
 
     /// Resolve `(name, description)` for the user's active locale.
@@ -965,6 +986,7 @@ metadata:
                     id: "dev.heyari.coinflip".into(),
                     version: "0.2.0".into(),
                     name: "coin-flip".into(),
+                    display_name: None,
                     description: "".into(),
                     skill_type: "skill".into(),
                     license: None,
@@ -984,6 +1006,7 @@ metadata:
                     id: "dev.heyari.counter".into(),
                     version: "5.0.0".into(),
                     name: "counter".into(),
+                    display_name: None,
                     description: "".into(),
                     skill_type: "skill".into(),
                     license: None,
@@ -1033,6 +1056,7 @@ metadata:
             id: "dev.heyari.coinflip".into(),
             version: "0.2.0".into(),
             name: "coin-flip".into(),
+            display_name: None,
             description: "".into(),
             skill_type: "skill".into(),
             license: None,
@@ -1452,6 +1476,7 @@ metadata:
             id: "dev.heyari.coinflip".into(),
             version: "0.3.0".into(),
             name: "coin-flip".into(),
+            display_name: None,
             description: "".into(),
             skill_type: "skill".into(),
             license: None,
@@ -1478,6 +1503,7 @@ metadata:
             id: "dev.heyari.legacy".into(),
             version: "0.1.0".into(),
             name: "legacy".into(),
+            display_name: None,
             description: "".into(),
             skill_type: "skill".into(),
             license: None,
@@ -1498,6 +1524,30 @@ metadata:
             RegistryError::ManifestUnavailable { id } => assert_eq!(id, "dev.heyari.legacy"),
             other => panic!("expected ManifestUnavailable, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_display_name_is_the_locales_then_the_entrys_then_the_identifier() {
+        let entry: IndexEntry = serde_json::from_value(serde_json::json!({
+            "id": "dev.heyari.homeassistant",
+            "version": "1.0.0",
+            "name": "home-assistant",
+            "display_name": "Home Assistant",
+            "description": "",
+            "bundle": "b",
+            "signature": "s",
+            "sha256": "x",
+            "localizations": {
+                "it": {"name": "home-assistant", "display_name": "Casa", "description": ""},
+                "es": {"name": "home-assistant", "description": ""}
+            }
+        }))
+        .unwrap();
+        assert_eq!(entry.display_name_for_locale("it"), "Casa");
+        assert_eq!(entry.display_name_for_locale("es"), "Home Assistant");
+        assert_eq!(entry.display_name_for_locale("en"), "Home Assistant");
+        let bare = IndexEntry { display_name: None, ..entry };
+        assert_eq!(bare.display_name_for_locale("es"), "home-assistant");
     }
 
     #[test]
@@ -1529,6 +1579,7 @@ metadata:
             id: "dev.heyari.timer".into(),
             version: "0.2.0".into(),
             name: "timer".into(),
+            display_name: None,
             description: "".into(),
             skill_type: "skill".into(),
             license: None,

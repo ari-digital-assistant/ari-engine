@@ -18,6 +18,9 @@ use std::sync::Arc;
 pub struct FfiAssistantEntry {
     pub id: String,
     pub name: String,
+    /// The name people see, such as "ChatGPT", where `name` is the
+    /// identifier "chatgpt".
+    pub display_name: String,
     pub description: String,
     pub provider: String,
     pub privacy: String,
@@ -26,7 +29,15 @@ pub struct FfiAssistantEntry {
 
 impl From<Assistant> for FfiAssistantEntry {
     fn from(a: Assistant) -> Self {
-        Self { id: a.id, name: a.name, description: a.description, provider: a.provider, privacy: a.privacy, body: a.body }
+        Self {
+            id: a.id,
+            name: a.name,
+            display_name: a.display_name,
+            description: a.description,
+            provider: a.provider,
+            privacy: a.privacy,
+            body: a.body,
+        }
     }
 }
 

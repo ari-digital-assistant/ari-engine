@@ -91,6 +91,8 @@ impl std::error::Error for LoadFailure {}
 pub struct AssistantEntry {
     pub id: String,
     pub name: String,
+    /// The manifest's `display_name`, such as "ChatGPT", if it has one.
+    pub display_name: Option<String>,
     pub description: String,
     pub manifest: AssistantManifest,
     pub body: String,
@@ -294,6 +296,7 @@ pub fn load_single_skill_dir_with(skill_dir: &Path, options: &LoadOptions) -> Lo
             report.assistants.push(AssistantEntry {
                 id: ari.id.clone(),
                 name: sf.name.clone(),
+                display_name: ari.display_name.clone(),
                 description: sf.description.clone(),
                 manifest: assistant.clone(),
                 body: sf.body.clone(),

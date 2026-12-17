@@ -50,6 +50,9 @@ pub struct FfiSkillUpdate {
     pub installed_version: String,
     pub available_version: String,
     pub name: String,
+    /// The name people see, such as "Home Assistant", where `name` is the
+    /// identifier "home-assistant". Falls back to `name`.
+    pub display_name: String,
     pub description: String,
 }
 
@@ -63,6 +66,9 @@ pub struct FfiBrowseEntry {
     pub id: String,
     pub version: String,
     pub name: String,
+    /// The name people see, such as "Home Assistant", where `name` is the
+    /// identifier "home-assistant". Falls back to `name`.
+    pub display_name: String,
     pub description: String,
     /// "skill" or "assistant" — from the registry index. Lets the browse
     /// UI filter assistants without substring-matching id/name/description.
@@ -96,6 +102,9 @@ pub struct FfiBrowseEntry {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiLocalizedDisplay {
     pub name: String,
+    /// The locale's name people see, or the entry's `display_name` when the
+    /// locale has none.
+    pub display_name: String,
     pub description: String,
 }
 
@@ -109,6 +118,9 @@ pub struct FfiSkillManifest {
     pub id: String,
     pub version: String,
     pub name: String,
+    /// The name people see, such as "Home Assistant", where `name` is the
+    /// identifier "home-assistant". Falls back to `name`.
+    pub display_name: String,
     pub description: String,
     pub author: Option<String>,
     pub homepage: Option<String>,
@@ -125,6 +137,9 @@ pub struct FfiSkillManifest {
     /// Surfaced so the frontend can offer real, skill-agnostic suggestion
     /// chips without inventing per-skill copy.
     pub examples: Vec<String>,
+    /// The phrase an empty conversation offers to try, if the skill names
+    /// one. Never has `{slots}`.
+    pub starter: Option<String>,
 }
 
 impl From<InstalledSkill> for FfiInstalledSkill {
@@ -145,6 +160,7 @@ impl From<SkillUpdate> for FfiSkillUpdate {
             installed_version: u.installed_version,
             available_version: u.available_version,
             name: u.name,
+            display_name: u.display_name,
             description: u.description,
         }
     }
@@ -167,8 +183,16 @@ impl From<BrowseEntry> for FfiBrowseEntry {
             localizations: e
                 .localizations
                 .into_iter()
-                .map(|(locale, d)| (locale, FfiLocalizedDisplay { name: d.name, description: d.description }))
+                .map(|(locale, d)| {
+                    let display = FfiLocalizedDisplay {
+                        display_name: d.display_name.unwrap_or_else(|| e.display_name.clone()),
+                        name: d.name,
+                        description: d.description,
+                    };
+                    (locale, display)
+                })
                 .collect(),
+            display_name: e.display_name,
         }
     }
 }
@@ -179,6 +203,7 @@ impl From<SkillManifest> for FfiSkillManifest {
             id: m.id,
             version: m.version,
             name: m.name,
+            display_name: m.display_name,
             description: m.description,
             author: m.author,
             homepage: m.homepage,
@@ -187,6 +212,7 @@ impl From<SkillManifest> for FfiSkillManifest {
             languages: m.languages,
             body: m.body,
             examples: m.examples,
+            starter: m.starter,
         }
     }
 }

@@ -3385,6 +3385,8 @@ mod tests {
     /// Build a minimal `AriExtension` for tests without going through YAML.
     fn fake_ari(custom_score: bool) -> AriExtension {
         AriExtension {
+            display_name: None,
+            starter: None,
             id: "ai.example.test".to_string(),
             version: "0.1.0".to_string(),
             author: None,

@@ -486,6 +486,9 @@ pub enum ManifestError {
     #[error("suggest phrase {phrase:?} needs at least one word outside its {{slots}}")]
     SuggestPhraseWithoutWords { phrase: String },
 
+    #[error("starter {phrase:?} is sent as written, so it can't have {{slots}}")]
+    StarterHasSlot { phrase: String },
+
     #[error(
         "exactly one of `metadata.ari.declarative` or `metadata.ari.wasm` must be present \
          (found {found})"
@@ -605,6 +608,13 @@ pub struct Skillfile {
 pub struct AriExtension {
     pub id: String,
     pub version: String,
+    /// The name people see, such as "Home Assistant", where `name` is the
+    /// identifier "home-assistant". Translated per `SKILL.{locale}.md`.
+    pub display_name: Option<String>,
+    /// A phrase an empty conversation offers to try, sent as written when
+    /// tapped, such as "set a timer for 5 minutes". Translated per
+    /// `SKILL.{locale}.md`; never has `{slots}`.
+    pub starter: Option<String>,
     pub author: Option<String>,
     pub homepage: Option<String>,
     pub engine: String,
@@ -999,9 +1009,17 @@ impl AriExtension {
             return Err(ManifestError::SuggestPhraseWithoutWords { phrase: bad.clone() });
         }
 
+        let display_name = given(&raw.display_name);
+        let starter = given(&raw.starter);
+        if let Some(phrase) = starter.as_ref().filter(|p| p.contains(['{', '}'])) {
+            return Err(ManifestError::StarterHasSlot { phrase: phrase.clone() });
+        }
+
         Ok(AriExtension {
             id,
             version,
+            display_name,
+            starter,
             author: raw.author.clone(),
             homepage: raw.homepage.clone(),
             engine,
@@ -1021,6 +1039,11 @@ impl AriExtension {
             }),
         })
     }
+}
+
+/// `value` trimmed, or None when it's missing or blank.
+fn given(value: &Option<String>) -> Option<String> {
+    value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(String::from)
 }
 
 /// Whether `phrase` has a letter or digit outside its `{slots}`.
@@ -1626,6 +1649,8 @@ struct RawMetadata {
 struct RawAriExtension {
     id: Option<String>,
     version: Option<String>,
+    display_name: Option<String>,
+    starter: Option<String>,
     author: Option<String>,
     homepage: Option<String>,
     engine: Option<String>,
@@ -1954,6 +1979,26 @@ body
         assert!(err.contains("needs at least one word"), "{err}");
         assert!(parse_with_suggest("    suggest:\n      - \"{a} {b}\"").is_err());
         assert!(parse_with_suggest("    suggest:\n      - \"\"").is_err());
+    }
+
+    #[test]
+    fn display_name_and_starter_parse_trimmed_and_default_to_none() {
+        let ari = parse_with_suggest(
+            "    display_name: \" Reminders \"\n    starter: \"remind me to call mum tomorrow\"",
+        )
+        .unwrap();
+        assert_eq!(ari.display_name.as_deref(), Some("Reminders"));
+        assert_eq!(ari.starter.as_deref(), Some("remind me to call mum tomorrow"));
+        let bare = parse_with_suggest("    display_name: \"  \"").unwrap();
+        assert_eq!(bare.display_name, None);
+        assert_eq!(bare.starter, None);
+    }
+
+    #[test]
+    fn a_starter_with_slots_is_refused() {
+        // It's sent as written when tapped, so there's nothing to fill them.
+        let err = parse_with_suggest("    starter: \"remind me to {text}\"").unwrap_err();
+        assert!(err.contains("can't have {slots}"), "{err}");
     }
 
     fn coin_flip_source() -> &'static str {

@@ -142,11 +142,11 @@ fn candidate(entry: &IndexEntry) -> Option<Candidate> {
     }
     Some(Candidate {
         id: entry.id.clone(),
-        name: entry.name.clone(),
+        name: entry.display_name.clone().unwrap_or_else(|| entry.name.clone()),
         localized_names: entry
             .localizations
             .iter()
-            .map(|(locale, d)| (locale.clone(), d.name.clone()))
+            .map(|(locale, _)| (locale.clone(), entry.display_name_for_locale(locale).to_string()))
             .collect(),
         phrases,
     })

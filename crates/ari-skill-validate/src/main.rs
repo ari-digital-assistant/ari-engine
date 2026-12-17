@@ -202,6 +202,9 @@ struct Row {
     skill_type: String,
     version: Option<String>,
     name: Option<String>,
+    /// The manifest's `display_name`, such as "Home Assistant", if it has
+    /// one. Emitted as the JSON key `display_name`.
+    display_name: Option<String>,
     description: Option<String>,
     license: Option<String>,
     author: Option<String>,
@@ -234,6 +237,7 @@ struct Row {
 #[derive(Debug, Clone)]
 struct LocalizedDisplay {
     name: String,
+    display_name: Option<String>,
     description: String,
 }
 
@@ -246,6 +250,7 @@ impl Row {
             skill_type: "skill".to_string(),
             version: None,
             name: None,
+            display_name: None,
             description: None,
             license: None,
             author: None,
@@ -268,6 +273,7 @@ impl Row {
             skill_type: "skill".to_string(),
             version: None,
             name: None,
+            display_name: None,
             description: None,
             license: None,
             author: None,
@@ -301,6 +307,7 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
             skill_type: "skill".to_string(),
             version: fields.version,
             name: fields.name,
+            display_name: fields.display_name,
             description: fields.description,
             license: fields.license,
             author: fields.author,
@@ -328,6 +335,7 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
             skill_type: "assistant".to_string(),
             version: fields.version,
             name: Some(entry.name.clone()),
+            display_name: entry.display_name.clone(),
             description: Some(entry.description.clone()),
             license: fields.license,
             author: fields.author,
@@ -351,6 +359,7 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
             skill_type: "skill".to_string(),
             version: None,
             name: None,
+            display_name: None,
             description: None,
             license: None,
             author: None,
@@ -373,6 +382,7 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
         skill_type: "skill".to_string(),
         version: None,
         name: None,
+        display_name: None,
         description: None,
         license: None,
         author: None,
@@ -397,6 +407,7 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
 struct ManifestFields {
     version: Option<String>,
     name: Option<String>,
+    display_name: Option<String>,
     description: Option<String>,
     license: Option<String>,
     author: Option<String>,
@@ -458,6 +469,7 @@ fn read_manifest_fields(skill_dir: &Path) -> ManifestFields {
             out.warnings.push(e.to_string());
         }
         out.version = Some(ext.version);
+        out.display_name = ext.display_name;
         out.author = ext.author;
         out.homepage = ext.homepage;
         out.capabilities = ext
@@ -521,6 +533,7 @@ fn read_localizations(skill_dir: &Path) -> BTreeMap<String, LocalizedDisplay> {
             locale.to_string(),
             LocalizedDisplay {
                 name: sf.name,
+                display_name: sf.ari_extension.and_then(|ext| ext.display_name),
                 description: sf.description,
             },
         );
@@ -786,6 +799,9 @@ fn json_for_rows(rows: &[Row]) -> String {
         push_json_kv(&mut out, "type", &row.skill_type, true);
         push_json_opt(&mut out, "version", row.version.as_deref(), true);
         push_json_opt(&mut out, "name", row.name.as_deref(), true);
+        if let Some(display_name) = &row.display_name {
+            push_json_kv(&mut out, "display_name", display_name, true);
+        }
         push_json_opt(&mut out, "description", row.description.as_deref(), true);
         push_json_opt(&mut out, "license", row.license.as_deref(), true);
         push_json_opt(&mut out, "author", row.author.as_deref(), true);
@@ -794,7 +810,8 @@ fn json_for_rows(rows: &[Row]) -> String {
         push_json_str_array(&mut out, "languages", &row.languages, true);
         push_json_kv(&mut out, "examples", &row.examples.to_string(), true);
         push_json_str_array(&mut out, "warnings", &row.warnings, true);
-        // Per-locale display strings — `{ "it": { "name": "...", "description": "..." } }`.
+        // Per-locale display strings — `{ "it": { "name": "...", "display_name": "...", "description": "..." } }`,
+        // `display_name` only when the locale's manifest has one.
         // BTreeMap iter is alphabetical-by-key, which keeps the JSON
         // output stable across runs and easier to diff in CI.
         out.push_str("    \"localizations\": {");
@@ -806,6 +823,10 @@ fn json_for_rows(rows: &[Row]) -> String {
             out.push_str(&json_string(locale));
             out.push_str(": {\"name\": ");
             out.push_str(&json_string(&display.name));
+            if let Some(display_name) = &display.display_name {
+                out.push_str(", \"display_name\": ");
+                out.push_str(&json_string(display_name));
+            }
             out.push_str(", \"description\": ");
             out.push_str(&json_string(&display.description));
             out.push('}');
