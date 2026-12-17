@@ -2824,8 +2824,9 @@ mod tests {
         let started = Instant::now();
         laptop.away();
         assert!(started.elapsed() < AWAY_WAIT);
+        // The phone tells the computer before its host has them.
+        assert!(eventually(|| phone_host.took.lock().unwrap().len() == 1));
         let took = phone_host.took.lock().unwrap().clone();
-        assert_eq!(took.len(), 1);
         assert_eq!(took[0].0, "Laptop");
         let envelopes: Vec<&str> = took[0].1.iter().map(|i| i.envelope.as_str()).collect();
         assert_eq!(envelopes, ["adopted", items[1].envelope.as_str()]);
