@@ -3,7 +3,7 @@
 **Date:** 2026-12-09
 **Status:** Approved, 2026-12-09
 **Repos touched:** `ari-engine`, `ari-desktop`, `ari-android`
-**Follows:** `ari-desktop/dev.md`, Stage 7 ("Handoff"); `2026-12-02-paired-devices-design.md`
+**Follows:** `ari-desktop/backlog.md` (was `dev.md`), Stage 7 ("Handoff"); `2026-12-02-paired-devices-design.md`
 
 `ari-engine` already uses "handoff" for the on-device assistant's offer of
 a cloud one (`HANDOFF_SENTINEL`, `set_handoff_enabled`). There, the new code

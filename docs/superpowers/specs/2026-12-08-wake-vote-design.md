@@ -3,7 +3,7 @@
 **Date:** 2026-12-08
 **Status:** Approved, 2026-12-08
 **Repos touched:** `ari-engine`, `ari-desktop`, `ari-android`
-**Follows:** `ari-desktop/dev.md`, Stage 7; `2026-12-02-paired-devices-design.md`
+**Follows:** `ari-desktop/backlog.md` (was `dev.md`), Stage 7; `2026-12-02-paired-devices-design.md`
 
 ## Problem
 
