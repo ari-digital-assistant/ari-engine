@@ -11,7 +11,7 @@ use ari_core::{Response, SettingsQueryResult, Skill};
 use ari_engine::{Engine, EnvelopeSink, FALLBACK_RESPONSE, fallback_response_for};
 use ari_skill_loader::assistant::{ConfigStore, MemoryConfigStore};
 use ari_skill_loader::{
-    AuthorizeProvider, CalendarProvider, ContactsProvider, EnglishLocaleProvider, HostCapabilities, HttpConfig,
+    AuthorizeProvider, Capability, CalendarProvider, ContactsProvider, EnglishLocaleProvider, HostCapabilities, HttpConfig,
     LiveConversationsProvider, LoadOptions, LocalClock, LocaleProvider, LocationProvider, LogLevel, LogSink,
     MediaServicesProvider, ModelCatalog, NullAuthorizeProvider, NullCalendarProvider, NullContactsProvider,
     NullLiveConversationsProvider, NullLocationProvider, NullLogSink, NullMediaServicesProvider, NullSettingWriter,
@@ -60,6 +60,17 @@ fn builtin_skills() -> Vec<Box<dyn Skill>> {
         Box::new(OpenSkill::new()),
         Box::new(SearchSkill::new()),
     ]
+}
+
+/// The built-in skills `host` can carry out. Open is left out where the host
+/// can't launch apps: with no apps of the host's to check a name against, it
+/// would take any "run …", "start …" or Italian "lancia …" as an app to open
+/// ("lancia una monetina", "run the good morning scene") and say it can't.
+fn builtin_skills_for(host: &HostCapabilities) -> Vec<Box<dyn Skill>> {
+    builtin_skills()
+        .into_iter()
+        .filter(|skill| skill.id() != "open" || host.provides(Capability::LaunchApp))
+        .collect()
 }
 
 /// Build an [`Engine`] with the full set of built-in skills registered — the
@@ -381,6 +392,7 @@ impl Runtime {
     /// Skills that fail to load are left out: a broken skill should not take
     /// the conversation engine down with it.
     pub fn reload_community_skills(&self, skill_store_dir: &Path, options: LoadOptions) -> u32 {
+        let builtins = builtin_skills_for(&options.host_capabilities);
         let p = &self.providers;
         let options = LoadOptions {
             log_sink: p.log_sink.clone(),
@@ -414,7 +426,7 @@ impl Runtime {
         // which the frontend re-applies after a reload. `replace_skills`
         // touches only the skills; the engine's sinks/providers were installed
         // once at construction and persist. Built-ins lead the community set.
-        let mut skills = builtin_skills();
+        let mut skills = builtins;
         skills.extend(community);
         self.engine().replace_skills(skills);
         loaded
@@ -611,6 +623,29 @@ mod tests {
         // Built-ins must survive the reload: the calculator still answers.
         assert_eq!(text(runtime.reply("2 + 2", None, true, None)), "4", "calculator built-in lost after reload");
 
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_host_that_cant_launch_apps_has_no_open_skill() {
+        let ids = |host: &HostCapabilities| -> Vec<String> {
+            builtin_skills_for(host).iter().map(|s| s.id().to_string()).collect()
+        };
+        assert!(!ids(&HostCapabilities::none()).contains(&"open".to_string()));
+        assert!(ids(&HostCapabilities::none().with(Capability::LaunchApp)).contains(&"open".to_string()));
+
+        // After a reload granting no launch_app, Open no longer claims a
+        // phrase that only starts with one of its verbs.
+        let base = std::env::temp_dir().join(format!("ari_runtime_open_test_{}", std::process::id()));
+        let store = base.join("skills");
+        std::fs::remove_dir_all(&base).ok();
+        std::fs::create_dir_all(&store).expect("store dir");
+        let runtime = runtime();
+        runtime.engine().set_locale("it".to_string());
+        assert_eq!(runtime.engine().process_input_with_skill("lancia una monetina").1.as_deref(), Some("open"));
+        let options = LoadOptions { host_capabilities: HostCapabilities::none(), ..LoadOptions::default() };
+        runtime.reload_community_skills(&store, options);
+        assert_ne!(runtime.engine().process_input_with_skill("lancia una monetina").1.as_deref(), Some("open"));
         std::fs::remove_dir_all(&base).ok();
     }
 

@@ -336,6 +336,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A host that can't launch apps, such as the desktop app, no longer has the built-in
+  Open skill. With no apps of the host's to check a name against, it took anything after
+  "run", "start", "lancia" or "esegui" as an app: "lancia una monetina" and "run the good
+  morning scene" got "I can't open apps on this computer" instead of Coin Flip and Home
+  Assistant. Android, which grants `launch_app`, keeps it.
 - Paired devices no longer open a second session with a member already in touch: the
   periodic check could still reach one that a session had just opened with. A device
   whose paired-devices link stops now closes every session, a replaced one too, so the
