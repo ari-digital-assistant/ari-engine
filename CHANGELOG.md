@@ -19,6 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The conversation's rules, so every app lays it out the same. `message_rows` says
+  which messages group with their neighbours (same sender, a minute apart) and which
+  get a divider above (more than five minutes since the last), and `elapsed_since`
+  says what kind of gap the divider shows: now, minutes, hours, yesterday, days or a
+  date. Each app words it in its own strings.
+- `card_countdown_state`: a countdown card's label (remaining, ringing or done) and
+  when its bar and digits turn urgent, from the time left and whether its alert is
+  sounding.
+- `AssistantRegistry::assistant_needs_key` and `SkillSettingsStore::speech_needs_key`:
+  whether the active assistant is missing a required key its settings page shows,
+  and whether cloud transcription is on with no key, for the conversation's notices.
 - `display_name` and `starter` in a skill's manifest, each translated per
   `SKILL.{locale}.md`. `display_name` is the name people see ("Home Assistant",
   "ChatGPT") where `name` stays the identifier; skill, browse, update and assistant

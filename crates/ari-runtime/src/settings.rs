@@ -156,6 +156,39 @@ pub fn setting_fields(skill_id: &str, fields: &[ConfigField], store: &SettingsSt
         .collect()
 }
 
+/// Where the cloud transcription key is kept, as `(skill id, key)`, on every
+/// frontend.
+pub const SPEECH_KEY: (&str, &str) = ("stt.cloud", "api_key");
+
+impl SettingsStore {
+    /// Whether cloud transcription has no key to use while `cloud` (the
+    /// frontend's speech setting) has it on.
+    pub fn speech_needs_key(&self, cloud: bool) -> bool {
+        cloud && self.get_value(SPEECH_KEY.0, SPEECH_KEY.1).is_none_or(|key| key.trim().is_empty())
+    }
+}
+
+/// Whether `fields`, as [`setting_fields`] gives them, have a required secret
+/// that its settings screen shows but that has no value yet: the skill can't
+/// work until it's added.
+pub fn needs_key(fields: &[SettingField]) -> bool {
+    fields
+        .iter()
+        .any(|field| field.field_type == "secret" && field.required && field.current_value.is_none() && shown(field, fields))
+}
+
+/// The settings screen's `show_when` rule: the field the gate names must have
+/// a current-or-default value among `show_when_equals`. A gate naming a field
+/// that isn't there hides it.
+fn shown(field: &SettingField, fields: &[SettingField]) -> bool {
+    let Some(gate) = &field.show_when_key else { return true };
+    fields
+        .iter()
+        .find(|f| &f.key == gate)
+        .and_then(|f| f.current_value.as_ref().or(f.default_value.as_ref()))
+        .is_some_and(|value| field.show_when_equals.contains(value))
+}
+
 fn field_type_str(ft: &ConfigFieldType) -> &'static str {
     match ft {
         ConfigFieldType::Text => "text",
@@ -250,6 +283,59 @@ mod tests {
         let shown = setting_fields("dev.heyari.ha", &fields, &store);
         assert_eq!(shown[0].current_value, None);
         assert_eq!(shown[1].current_value.as_deref(), Some(""));
+    }
+
+    fn needs_key_with(store: &SettingsStore, fields: &[ConfigField]) -> bool {
+        needs_key(&setting_fields("s", fields, store))
+    }
+
+    fn required(mut field: ConfigField) -> ConfigField {
+        field.required = true;
+        field
+    }
+
+    #[test]
+    fn a_required_secret_with_no_value_needs_a_key() {
+        let store = SettingsStore::new();
+        let fields = [required(field("api_key", ConfigFieldType::Secret))];
+        assert!(needs_key_with(&store, &fields));
+        store.set("s", "api_key", "sk-1");
+        assert!(!needs_key_with(&store, &fields));
+        store.set("s", "api_key", "");
+        assert!(needs_key_with(&store, &fields));
+    }
+
+    #[test]
+    fn an_optional_secret_or_a_required_text_field_needs_no_key() {
+        let store = SettingsStore::new();
+        let fields = [field("api_key", ConfigFieldType::Secret), required(field("model", ConfigFieldType::Text))];
+        assert!(!needs_key_with(&store, &fields));
+    }
+
+    #[test]
+    fn a_hidden_secret_needs_no_key_until_its_gate_shows_it() {
+        let store = SettingsStore::new();
+        let mut provider = field("provider", ConfigFieldType::Text);
+        provider.default = Some("local".into());
+        let mut key = required(field("api_key", ConfigFieldType::Secret));
+        key.show_when = Some(ari_skill_loader::manifest::ShowWhen { key: "provider".into(), equals: vec!["cloud".into()] });
+        let fields = [provider, key];
+        assert!(!needs_key_with(&store, &fields), "the default keeps it hidden");
+        store.set("s", "provider", "cloud");
+        assert!(needs_key_with(&store, &fields), "the stored value shows it");
+        let orphan = [fields[1].clone()];
+        assert!(!needs_key_with(&store, &orphan), "a gate on a missing field hides it");
+    }
+
+    #[test]
+    fn speech_needs_a_key_only_while_cloud_transcription_is_on() {
+        let store = SettingsStore::new();
+        assert!(!store.speech_needs_key(false));
+        assert!(store.speech_needs_key(true));
+        store.set(SPEECH_KEY.0, SPEECH_KEY.1, "  ");
+        assert!(store.speech_needs_key(true));
+        store.set(SPEECH_KEY.0, SPEECH_KEY.1, "sk-1");
+        assert!(!store.speech_needs_key(true));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use ari_engine::{ActiveAssistant, NamedAssistantBinding};
 use ari_skill_loader::{AssistantEntry, AssistantManifest, AssistantProvider, LoadOptions, Privacy, Skillfile, load_skill_directory_with};
 
 use crate::Runtime;
-use crate::settings::{SettingField, SettingsStore, setting_fields};
+use crate::settings::{SettingField, SettingsStore, needs_key, setting_fields};
 
 const BUILTIN_ASSISTANT_SKILL_MD: &str = r#"---
 name: local-llm
@@ -190,6 +190,13 @@ impl AssistantRegistry {
             Some(manifest) => setting_fields(id, &manifest.config, &self.settings),
             None => Vec::new(),
         }
+    }
+
+    /// Whether assistant `id` is missing a key it needs before it can answer
+    /// ([`needs_key`]). One with no settings, such as one that isn't
+    /// installed, has none to miss.
+    pub fn needs_key(&self, id: &str) -> bool {
+        needs_key(&self.get_assistant_config(id))
     }
 
     /// Rescan the skill store for community assistants, after an install,

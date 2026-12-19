@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub mod device_handoff;
+pub mod message_rows;
 pub mod named_assistant;
 mod plain_text;
 pub mod slash_command;

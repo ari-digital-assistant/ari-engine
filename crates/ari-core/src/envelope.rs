@@ -431,6 +431,48 @@ pub fn card_press(
     }
 }
 
+/// What a countdown card shows itself doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CountdownLabel {
+    Remaining,
+    Ringing,
+    Done,
+}
+
+/// How a countdown card looks with `remaining_ms` to go: its label, and which
+/// parts turn the urgent colour as it runs out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CountdownState {
+    pub label: CountdownLabel,
+    /// The progress bar: the last ten seconds, and while the alert rings.
+    pub urgent_bar: bool,
+    /// The time left: the last three seconds, once it's up, and while the
+    /// alert rings.
+    pub urgent_time: bool,
+}
+
+/// The urgent stretch of a countdown, for its bar and for its time left.
+const URGENT_BAR_MS: i64 = 10_000;
+const URGENT_TIME_MS: i64 = 3_000;
+
+/// A countdown card's look with `remaining_ms` to go, below zero once it's
+/// up, and whether the alert it rings when it ends is `ringing`.
+pub fn countdown_state(remaining_ms: i64, ringing: bool) -> CountdownState {
+    let done = remaining_ms <= 0;
+    let label = if ringing {
+        CountdownLabel::Ringing
+    } else if done {
+        CountdownLabel::Done
+    } else {
+        CountdownLabel::Remaining
+    };
+    CountdownState {
+        label,
+        urgent_bar: ringing || (!done && remaining_ms < URGENT_BAR_MS),
+        urgent_time: ringing || remaining_ms < URGENT_TIME_MS,
+    }
+}
+
 fn card(o: &Map<String, Value>, skill_id: &str) -> Option<Card> {
     Some(Card {
         id: string(o, "id")?,
@@ -623,6 +665,38 @@ mod tests {
     use super::*;
 
     const SKILL_ID: &str = "dev.heyari.timer";
+
+    #[test]
+    fn a_countdown_says_remaining_then_done_and_ringing_trumps_both() {
+        assert_eq!(countdown_state(60_000, false).label, CountdownLabel::Remaining);
+        assert_eq!(countdown_state(0, false).label, CountdownLabel::Done);
+        assert_eq!(countdown_state(-5_000, false).label, CountdownLabel::Done);
+        assert_eq!(countdown_state(-5_000, true).label, CountdownLabel::Ringing);
+        assert_eq!(countdown_state(60_000, true).label, CountdownLabel::Ringing);
+    }
+
+    #[test]
+    fn the_bar_turns_urgent_for_the_last_ten_seconds_and_the_time_for_the_last_three() {
+        let urgent = |ms| {
+            let state = countdown_state(ms, false);
+            (state.urgent_bar, state.urgent_time)
+        };
+        assert_eq!(urgent(10_000), (false, false));
+        assert_eq!(urgent(9_999), (true, false));
+        assert_eq!(urgent(3_000), (true, false));
+        assert_eq!(urgent(2_999), (true, true));
+        // Once it's up the bar is full and plain; the time stays urgent.
+        assert_eq!(urgent(0), (false, true));
+        assert_eq!(urgent(-1_000), (false, true));
+    }
+
+    #[test]
+    fn a_ringing_countdown_is_urgent_all_over() {
+        for ms in [60_000, 5_000, 0, -10_000] {
+            let state = countdown_state(ms, true);
+            assert!(state.urgent_bar && state.urgent_time, "{ms}");
+        }
+    }
 
     fn parse(json: &str) -> PresentationEnvelope {
         PresentationEnvelope::parse(json, SKILL_ID).expect("an envelope")

@@ -183,6 +183,13 @@ impl AssistantRegistry {
         self.inner.get_assistant_config(&id).into_iter().map(Into::into).collect()
     }
 
+    /// Whether assistant `id` is missing a required key its settings page
+    /// shows, for the conversation screen's notice. It reads the shared
+    /// store, so the stored values must be written in first.
+    pub fn assistant_needs_key(&self, id: String) -> bool {
+        self.inner.needs_key(&id)
+    }
+
     /// Set a config value for an assistant skill. Equivalent to calling
     /// [`SkillSettingsStore::set_value`] directly — kept on this struct
     /// so the existing assistant settings UI doesn't need rewiring just

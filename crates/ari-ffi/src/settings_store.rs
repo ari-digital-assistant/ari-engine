@@ -32,6 +32,12 @@ impl SkillSettingsStore {
     pub fn set_value(&self, skill_id: String, key: String, value: String) {
         self.inner.set(&skill_id, &key, &value);
     }
+
+    /// Whether cloud transcription has no key to use while `cloud` (the
+    /// speech setting) has it on, for the conversation screen's notice.
+    pub fn speech_needs_key(&self, cloud: bool) -> bool {
+        self.inner.speech_needs_key(cloud)
+    }
 }
 
 impl SkillSettingsStore {

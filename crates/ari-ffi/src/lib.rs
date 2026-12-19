@@ -111,6 +111,60 @@ pub fn slash_commands(locale: String) -> Vec<FfiSlashCommand> {
         .collect()
 }
 
+/// A message as grouping sees it, for [`message_rows`].
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct FfiSentMessage {
+    pub from_user: bool,
+    pub at_ms: i64,
+}
+
+/// Where a message sits ([`ari_engine::message_rows::MessageRow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiMessageRow {
+    pub first_in_group: bool,
+    pub last_in_group: bool,
+    /// A divider saying how long ago goes above it.
+    pub divider: bool,
+}
+
+/// Each of `messages`' rows, oldest first: which group with the message
+/// before and after, and which have a divider above.
+#[uniffi::export]
+pub fn message_rows(messages: Vec<FfiSentMessage>) -> Vec<FfiMessageRow> {
+    use ari_engine::message_rows::{Sent, rows};
+    let sent: Vec<Sent> = messages.iter().map(|m| Sent { from_user: m.from_user, at_ms: m.at_ms }).collect();
+    rows(&sent)
+        .into_iter()
+        .map(|r| FfiMessageRow { first_in_group: r.first_in_group, last_in_group: r.last_in_group, divider: r.divider })
+        .collect()
+}
+
+/// How long ago a divider says it was ([`ari_engine::message_rows::Elapsed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiElapsed {
+    Now,
+    Minutes { count: u32 },
+    Hours { count: u32 },
+    Yesterday,
+    Days { count: u32 },
+    /// A week or more: show the date, month and day.
+    Date,
+}
+
+/// How long before `now_ms` the time `at_ms` was, for a divider to word.
+#[uniffi::export]
+pub fn elapsed_since(at_ms: i64, now_ms: i64) -> FfiElapsed {
+    use ari_engine::message_rows::{Elapsed, elapsed};
+    match elapsed(at_ms, now_ms) {
+        Elapsed::Now => FfiElapsed::Now,
+        Elapsed::Minutes(count) => FfiElapsed::Minutes { count },
+        Elapsed::Hours(count) => FfiElapsed::Hours { count },
+        Elapsed::Yesterday => FfiElapsed::Yesterday,
+        Elapsed::Days(count) => FfiElapsed::Days { count },
+        Elapsed::Date => FfiElapsed::Date,
+    }
+}
+
 /// An installed skill, for [`welcome`].
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiWelcomeSkill {

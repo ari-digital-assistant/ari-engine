@@ -3,9 +3,10 @@
 //! itself.
 
 use ari_core::envelope::{
-    Accent, AlarmAction, AlertAction, AlertSpec, ButtonStyle, Card, CardAction, CardPress, Confidence, IconText, Importance,
-    ListCard, ListRow, MediaAction, MessageAction, NavigateAction, NotificationAction, NotificationSpec, OnComplete,
-    PresentationEnvelope, ReplyAction, SkillSuggestion, Stat, Urgency, card_press,
+    Accent, AlarmAction, AlertAction, AlertSpec, ButtonStyle, Card, CardAction, CardPress, Confidence, CountdownLabel,
+    IconText, Importance, ListCard, ListRow, MediaAction, MessageAction, NavigateAction, NotificationAction,
+    NotificationSpec, OnComplete, PresentationEnvelope, ReplyAction, SkillSuggestion, Stat, Urgency, card_press,
+    countdown_state,
 };
 
 /// What pressing a card's button does ([`ari_core::envelope::card_press`]):
@@ -27,6 +28,37 @@ pub fn resolve_card_press(
         CardPress::Run { utterance } => FfiCardPress::Run { utterance },
         CardPress::Dismiss { speak } => FfiCardPress::Dismiss { speak },
     }
+}
+
+/// How a countdown card looks with `remaining_ms` to go, below zero once
+/// it's up, and whether its alert is `ringing`
+/// ([`ari_core::envelope::countdown_state`]).
+#[uniffi::export]
+pub fn card_countdown_state(remaining_ms: i64, ringing: bool) -> FfiCountdownState {
+    let state = countdown_state(remaining_ms, ringing);
+    FfiCountdownState {
+        label: match state.label {
+            CountdownLabel::Remaining => FfiCountdownLabel::Remaining,
+            CountdownLabel::Ringing => FfiCountdownLabel::Ringing,
+            CountdownLabel::Done => FfiCountdownLabel::Done,
+        },
+        urgent_bar: state.urgent_bar,
+        urgent_time: state.urgent_time,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiCountdownLabel {
+    Remaining,
+    Ringing,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiCountdownState {
+    pub label: FfiCountdownLabel,
+    pub urgent_bar: bool,
+    pub urgent_time: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
