@@ -24,6 +24,31 @@ const TRIGGER_PHRASES: &[&[&str]] = &[
     &["ora", "attuale"],
 ];
 
+/// "what time does tesco close", "what time is the match", "a che ora
+/// chiude il supermercato": the time of something else, for the assistant,
+/// not the time now. After "what time" only these ask for the time now.
+const WHAT_TIME_NOW: &[&[&str]] = &[
+    &["is", "it"],
+    &["it", "is"],
+    &["its"],
+    &["now"],
+    &["please"],
+    &["you", "got"],
+    &["do", "you", "have"],
+    &["have", "you", "got"],
+];
+
+fn asks_about_another_time(words: &[&str]) -> bool {
+    let at_what_time = words
+        .windows(3)
+        .any(|w| w == ["a", "che", "ora"] || w == ["a", "che", "ore"] || w == ["at", "what", "time"]);
+    let what_time_of = words.windows(2).position(|w| w == ["what", "time"]).is_some_and(|i| {
+        let rest = &words[i + 2..];
+        !rest.is_empty() && !WHAT_TIME_NOW.iter().any(|now| rest.starts_with(now))
+    });
+    at_what_time || what_time_of
+}
+
 // Router training examples. Natural raw text as a user would actually say it.
 // (Whether the generator should normalise these to match inference is the
 // parity spike's question — not this file's.)
@@ -580,6 +605,9 @@ impl Skill for CurrentTimeSkill {
 
     fn score(&self, input: &str, _ctx: &SkillContext) -> f32 {
         let words: Vec<&str> = input.split_whitespace().collect();
+        if asks_about_another_time(&words) {
+            return 0.0;
+        }
 
         let mut best_score: f32 = 0.0;
 
@@ -630,6 +658,18 @@ mod tests {
         // "what time is it" = 4 words, ["what","time"] matches 2 keywords
         // coverage = 2/4 = 0.5, score = 0.5 + 0.5*0.5 = 0.75
         assert_eq!(skill.score("what time is it", &ctx()), 0.75);
+    }
+
+    #[test]
+    fn the_time_of_something_else_is_not_the_time_now() {
+        let skill = CurrentTimeSkill::new();
+        assert_eq!(skill.score("what time does tesco close", &ctx()), 0.0);
+        assert_eq!(skill.score("what time is the match", &ctx()), 0.0);
+        assert_eq!(skill.score("at what time is sunset", &ctx()), 0.0);
+        assert_eq!(skill.score("a che ora chiude il supermercato", &ctx()), 0.0);
+        assert!(skill.score("what time do you have", &ctx()) > 0.0);
+        assert!(skill.score("i wonder what time it is", &ctx()) > 0.0);
+        assert!(skill.score("che ore sono", &ctx()) > 0.0);
     }
 
     #[test]

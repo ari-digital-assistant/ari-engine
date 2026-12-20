@@ -203,19 +203,40 @@ impl Default for OpenSkill {
     }
 }
 
+/// What may come before the verb in a request: "please open spotify", "can
+/// you launch the camera". A verb anywhere else ("is the shop open", "what
+/// time does the museum open") is a sentence about opening, not a request.
+const LEADS: &[&[&str]] = &[
+    &["please"],
+    &["can", "you"],
+    &["could", "you"],
+    &["would", "you"],
+    &["will", "you"],
+    &["ari"],
+    &["hey"],
+    &["ok"],
+    &["okay"],
+    &["per", "favore"],
+    &["per", "piacere"],
+    &["puoi"],
+    &["potresti"],
+    &["mi"],
+];
+
+/// Where the launch verb is, when it opens the request.
+fn trigger_index(words: &[&str]) -> Option<usize> {
+    let mut i = 0;
+    while let Some(lead) = LEADS.iter().find(|lead| words[i..].starts_with(lead)) {
+        i += lead.len();
+    }
+    words.get(i).filter(|w| TRIGGER_WORDS.contains(w)).map(|_| i)
+}
+
 fn extract_target(input: &str) -> Option<String> {
     let words: Vec<&str> = input.split_whitespace().collect();
-
-    for (i, word) in words.iter().enumerate() {
-        if TRIGGER_WORDS.contains(word) {
-            let target: Vec<&str> = words[i + 1..].to_vec();
-            if !target.is_empty() {
-                return Some(target.join(" "));
-            }
-        }
-    }
-
-    None
+    let i = trigger_index(&words)?;
+    let target = &words[i + 1..];
+    (!target.is_empty()).then(|| target.join(" "))
 }
 
 /// Does `target` resolve to one of `apps`? Mirrors the Android
@@ -274,8 +295,7 @@ impl Skill for OpenSkill {
 
     fn score(&self, input: &str, ctx: &SkillContext) -> f32 {
         let words: Vec<&str> = input.split_whitespace().collect();
-        let has_trigger = words.iter().any(|w| TRIGGER_WORDS.contains(w));
-        if !has_trigger {
+        if trigger_index(&words).is_none() {
             return 0.0;
         }
         match extract_target(input) {
@@ -297,8 +317,7 @@ impl Skill for OpenSkill {
 
     fn execute(&self, input: &str, ctx: &SkillContext) -> Response {
         let words: Vec<&str> = input.split_whitespace().collect();
-        let has_trigger = words.iter().any(|w| TRIGGER_WORDS.contains(w));
-        if !has_trigger {
+        if trigger_index(&words).is_none() {
             // Reached from the fallback tier AND from router/assistant dispatch
             // when a no-launch-verb utterance is routed here with no usable
             // app_name. All of those tiers treat this sentinel as "declined" and
@@ -612,6 +631,26 @@ mod tests {
             }
             other => panic!("expected _ari_no_match Action, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_sentence_about_opening_is_not_a_request() {
+        let skill = OpenSkill::new();
+        assert_eq!(skill.score("is the museum open on sundays", &ctx()), 0.0);
+        assert_eq!(skill.score("is the shop open", &ctx()), 0.0);
+        assert_eq!(skill.score("i forgot to open the post", &ctx()), 0.0);
+        match skill.execute("is the shop open", &ctx()) {
+            Response::Action(v) => assert_eq!(v["_ari_no_match"], true),
+            other => panic!("expected _ari_no_match Action, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_request_may_start_politely() {
+        let skill = OpenSkill::new();
+        assert_eq!(skill.score("can you please open spotify", &ctx()), 0.9);
+        assert_eq!(extract_target("hey ari launch the camera"), Some("the camera".to_string()));
+        assert_eq!(extract_target("per favore apri spotify"), Some("spotify".to_string()));
     }
 
     #[test]

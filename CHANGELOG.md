@@ -353,6 +353,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The time skill no longer answers "what time does Tesco close", "what time is the
+  match" or "a che ora chiude il supermercato" with the time now: those are the time of
+  something else, so they go on to the assistant. "What time is it", "what time do you
+  have" and "che ore sono" still get the time.
+- The Open skill only launches when "open", "launch", "start" or "run" begins the
+  request, after an optional "please" or "can you". "Is the museum open on Sundays" no
+  longer tries to launch an app called "on sundays", and "is the shop open" no longer
+  gets "What would you like me to open?".
 - A host that can't launch apps, such as the desktop app, no longer has the built-in
   Open skill. With no apps of the host's to check a name against, it took anything after
   "run", "start", "lancia" or "esegui" as an app: "lancia una monetina" and "run the good
