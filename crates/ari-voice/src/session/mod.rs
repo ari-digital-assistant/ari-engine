@@ -116,6 +116,10 @@ pub struct ActionOutcome {
     pub text: String,
     /// What the conversation log shows instead, when the skill words it differently.
     pub display_text: Option<String>,
+    /// The log's words as markdown, for a host that renders it: the
+    /// envelope's `markdown`, which the engine keeps when a model behind the
+    /// skill formatted its answer.
+    pub markdown: Option<String>,
     pub cards: bool,
     /// Any attachment at all, cards included.
     pub attachments: bool,

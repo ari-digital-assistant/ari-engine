@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A skill can mark its spoken words as markdown, with `"speak_format": "markdown"`, when a
+  model behind it wrote them, as Home Assistant's conversation agent does. The engine
+  then makes `speak` plain text and keeps the markdown as the envelope's `markdown`,
+  for a host that renders it, as it does for an assistant's answer; not when the skill
+  set a `display`. Hosts get it through `FfiPresentationEnvelope.markdown` and hand it
+  back in the new `FfiActionOutcome.markdown`, for the conversation log.
 - The conversation's rules, so every app lays it out the same. `message_rows` says
   which messages group with their neighbours (same sender, a minute apart) and which
   get a divider above (more than five minutes since the last), and `elapsed_since`

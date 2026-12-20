@@ -986,6 +986,7 @@ fn an_action_is_run_by_the_frontend_and_its_cards_linger() {
         Finished::ActionHandled(ActionOutcome {
             text: "Timer set for ten minutes.".into(),
             display_text: Some("⏱ 10:00".into()),
+            markdown: None,
             cards: true,
             attachments: true,
         }),
@@ -1248,6 +1249,68 @@ fn a_dictated_answer_written_all_at_once_is_read_out_after_it_is_logged() {
     );
 }
 
+/// What a skill whose model writes markdown answers with, as the frontend
+/// ran it: the engine's plain words and the markdown it kept.
+fn markdown_outcome() -> Finished {
+    Finished::ActionHandled(ActionOutcome {
+        text: "• Paris\n• Tokyo".into(),
+        display_text: None,
+        markdown: Some("- Paris\n- Tokyo".into()),
+        cards: false,
+        attachments: false,
+    })
+}
+
+fn markdown_reply() -> Option<LoggedReply> {
+    Some(LoggedReply {
+        text: "• Paris\n• Tokyo".into(),
+        markdown: Some("- Paris\n- Tokyo".into()),
+        skill_id: Some("dev.heyari.homeassistant".into()),
+    })
+}
+
+fn home_assistant_action() -> Finished {
+    Finished::Responded(
+        EngineReply::Action {
+            json: "{}".into(),
+            skill_id: "dev.heyari.homeassistant".into(),
+            flags: ReplyFlags::default(),
+        },
+        false,
+    )
+}
+
+#[test]
+fn a_typed_action_s_markdown_is_logged_with_its_words() {
+    let mut s = S::new(streaming(), keep_everything());
+    s.core.submit_text(&s.io, "two capital cities".into(), false);
+    let (_, tag) = s.job();
+    s.finish(tag, Finished::Intercepted(Intercepted::No));
+    s.take();
+    s.finish(tag, home_assistant_action());
+    let (_, tag) = s.job();
+    s.finish(tag, markdown_outcome());
+    assert_eq!(s.take()[0], Ev::TypedFinished(1, TypedFinish { clear: false, reply: markdown_reply() }));
+}
+
+#[test]
+fn a_spoken_action_s_markdown_is_logged_with_its_words() {
+    let mut s = S::new(streaming(), keep_everything());
+    s.start(false, false);
+    s.stt(done("two capital cities", "two capital cities", None));
+    let (_, epoch) = s.job();
+    s.finish(epoch, Finished::Intercepted(Intercepted::No));
+    let (_, _, _, _, epoch) = s.respond_call();
+    s.finish(epoch, home_assistant_action());
+    let (_, epoch) = s.job();
+    s.finish(epoch, markdown_outcome());
+    let logged = s.take().into_iter().find_map(|ev| match ev {
+        Ev::Logged(turn) => Some(turn),
+        _ => None,
+    });
+    assert_eq!(logged.and_then(|turn| turn.reply), markdown_reply());
+}
+
 #[test]
 fn a_typed_action_is_run_and_logged_as_the_skill_words_it() {
     let mut s = S::new(streaming(), keep_everything());
@@ -1274,6 +1337,7 @@ fn a_typed_action_is_run_and_logged_as_the_skill_words_it() {
         Finished::ActionHandled(ActionOutcome {
             text: "Done, fresh start.".into(),
             display_text: Some("Fresh start".into()),
+            markdown: None,
             cards: false,
             attachments: false,
         }),
@@ -1290,7 +1354,13 @@ fn a_silent_envelope_logs_no_reply_unless_its_answer_was_shown() {
         )
     };
     let quiet = || {
-        Finished::ActionHandled(ActionOutcome { text: String::new(), display_text: None, cards: false, attachments: false })
+        Finished::ActionHandled(ActionOutcome {
+            text: String::new(),
+            display_text: None,
+            markdown: None,
+            cards: false,
+            attachments: false,
+        })
     };
     let mut s = S::new(streaming(), keep_everything());
     s.core.submit_text(&s.io, "ask the assistant".into(), false);

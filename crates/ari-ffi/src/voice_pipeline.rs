@@ -618,6 +618,8 @@ pub enum FfiCardPressed {
 pub struct FfiActionOutcome {
     pub text: String,
     pub display_text: Option<String>,
+    /// The envelope's `markdown`, for the log's bubble.
+    pub markdown: Option<String>,
     pub cards: bool,
     pub attachments: bool,
 }
@@ -768,7 +770,13 @@ impl SessionHost for ForeignSessionHost {
     }
     fn handle_action(&self, json: &str, skill_id: &str) -> ActionOutcome {
         let o = self.0.handle_action(json.to_string(), skill_id.to_string());
-        ActionOutcome { text: o.text, display_text: o.display_text, cards: o.cards, attachments: o.attachments }
+        ActionOutcome {
+            text: o.text,
+            display_text: o.display_text,
+            markdown: o.markdown,
+            cards: o.cards,
+            attachments: o.attachments,
+        }
     }
     fn turn_logged(&self, turn: LoggedTurn) {
         self.0.turn_logged(turn.into());

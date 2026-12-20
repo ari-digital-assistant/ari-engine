@@ -25,6 +25,10 @@ pub struct PresentationEnvelope {
     /// Bubble text, when the skill wants it to differ from what is spoken.
     /// None means the bubble shows `speak`.
     pub display: Option<String>,
+    /// The bubble as the skill's model formatted it, for a host that renders
+    /// markdown. Set by the engine, from a `speak` the skill marked as
+    /// markdown; `speak` is then its plain text.
+    pub markdown: Option<String>,
     pub cards: Vec<Card>,
     pub alerts: Vec<AlertSpec>,
     pub notifications: Vec<NotificationSpec>,
@@ -291,6 +295,7 @@ impl PresentationEnvelope {
         Some(Self {
             speak: string(o, "speak"),
             display: string(o, "display"),
+            markdown: string(o, "markdown"),
             cards: objects(o, "cards").filter_map(|c| card(c, skill_id)).collect(),
             alerts: objects(o, "alerts").filter_map(|a| alert(a, skill_id)).collect(),
             notifications: objects(o, "notifications")
@@ -738,6 +743,13 @@ mod tests {
         assert_eq!(env.open_url.as_deref(), Some("https://heyari.dev"));
         assert_eq!(env.clipboard_text.as_deref(), Some("copied"));
         assert_eq!(env.run_utterance.as_deref(), Some("cancel it"));
+        assert_eq!(env.markdown, None);
+    }
+
+    #[test]
+    fn the_markdown_the_engine_kept() {
+        let env = parse(r#"{"v":1,"speak":"• Paris","markdown":"- Paris"}"#);
+        assert_eq!(env.markdown.as_deref(), Some("- Paris"));
     }
 
     #[test]

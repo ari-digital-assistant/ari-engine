@@ -2556,6 +2556,9 @@ impl Engine {
             other => break 'intercept other,
         };
 
+        // A model behind the skill wrote markdown: speak its plain text.
+        plain_text::plain_speak(&mut action);
+
         // Enforce declared capabilities before anything downstream sees the
         // envelope: a skill that didn't declare `critical_alert` can't emit a
         // lock-screen takeover alert, no matter what it put in the JSON.
@@ -3265,6 +3268,7 @@ fn run_consult_phase_two(
             // phase-2 envelope reaches the frontend via the sink, bypassing
             // maybe_intercept_consult, so it has to be clamped here too.
             let mut v = strip_nested_consult(v, &log);
+            plain_text::plain_speak(&mut v);
             let clamped =
                 clamp_undeclared_critical_alerts(&mut v, skill.has_capability(CRITICAL_ALERT_CAP));
             if clamped > 0 {
@@ -3740,6 +3744,35 @@ mod tests {
             engine.conversation_active.load(Ordering::SeqCst),
             "reload must not drop an active let's-talk session",
         );
+    }
+
+    /// Forwards to a model that writes markdown, as Home Assistant's
+    /// conversation agent does, and says so.
+    struct ForwardingSkill;
+    impl Skill for ForwardingSkill {
+        fn id(&self) -> &str { "forwarder" }
+        fn specificity(&self) -> Specificity { Specificity::High }
+        fn score(&self, _: &str, _: &SkillContext) -> f32 { 1.0 }
+        fn execute(&self, _: &str, _: &SkillContext) -> Response {
+            Response::Action(serde_json::json!({
+                "v": 1, "speak": "Capitals:\n- **Paris**\n- Tokyo", "speak_format": "markdown"
+            }))
+        }
+    }
+
+    #[test]
+    fn a_skill_s_markdown_answer_is_spoken_plain_with_its_markdown_kept() {
+        let mut engine = Engine::new();
+        engine.register_skill(Box::new(ForwardingSkill));
+        let (resp, _) = engine.process_input_traced("five capital cities");
+        match resp {
+            Response::Action(v) => {
+                assert_eq!(v["speak"], "Capitals:\n• Paris\n• Tokyo");
+                assert_eq!(v["markdown"], "Capitals:\n- **Paris**\n- Tokyo");
+                assert!(v.get("speak_format").is_none(), "the mark is the engine's to read");
+            }
+            other => panic!("expected Action, got {other:?}"),
+        }
     }
 
     // --- Multi-turn pending-turn ---

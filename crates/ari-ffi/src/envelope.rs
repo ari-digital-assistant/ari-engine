@@ -81,6 +81,9 @@ pub fn parse_presentation_envelope(json: String, skill_id: String) -> Option<Ffi
 pub struct FfiPresentationEnvelope {
     pub speak: Option<String>,
     pub display: Option<String>,
+    /// The bubble as markdown, for a host that renders it: from a `speak`
+    /// the skill marked as markdown, which is then plain text.
+    pub markdown: Option<String>,
     pub cards: Vec<FfiCard>,
     pub alerts: Vec<FfiAlertSpec>,
     pub notifications: Vec<FfiNotificationSpec>,
@@ -305,6 +308,7 @@ impl From<PresentationEnvelope> for FfiPresentationEnvelope {
             has_presentation: e.has_presentation(),
             speak: e.speak,
             display: e.display,
+            markdown: e.markdown,
             cards: e.cards.into_iter().map(Into::into).collect(),
             alerts: e.alerts.into_iter().map(Into::into).collect(),
             notifications: e.notifications.into_iter().map(Into::into).collect(),

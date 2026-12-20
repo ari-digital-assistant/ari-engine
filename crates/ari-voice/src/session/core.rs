@@ -268,6 +268,8 @@ struct Turn {
     cards: bool,
     attachments: bool,
     bubble: Option<String>,
+    /// The bubble as markdown, from the skill's envelope.
+    markdown: Option<String>,
     skill_id: Option<String>,
 }
 
@@ -292,6 +294,7 @@ impl Turn {
             cards: false,
             attachments: false,
             bubble: None,
+            markdown: None,
             skill_id: None,
         }
     }
@@ -1064,6 +1067,7 @@ impl Core {
                 turn.attachments = outcome.attachments;
                 turn.cards = outcome.cards;
                 turn.bubble = outcome.display_text;
+                turn.markdown = outcome.markdown;
                 turn.response_text = outcome.text;
                 self.respond(io);
             }
@@ -1242,7 +1246,7 @@ impl Core {
         // conversation leaves only Ari's acknowledgement.
         let markdown = match &reply {
             EngineReply::Text { markdown, .. } => markdown.clone(),
-            _ => None,
+            _ => turn.markdown.clone(),
         };
         let logged_reply = (!response_text.trim().is_empty() || turn.attachments).then(|| LoggedReply {
             text: turn.bubble.clone().unwrap_or_else(|| response_text.clone()),
@@ -1776,15 +1780,15 @@ impl Core {
                         io.run(Job::HandleAction { json, skill_id }, Tag::Typed(turn));
                     }
                     EngineReply::Text { body, .. } | EngineReply::NotUnderstood { body } => {
-                        self.finish_typed(io, turn, body, false, None);
+                        self.finish_typed(io, turn, body, false, None, None);
                     }
                     EngineReply::Binary { mime, len } => {
-                        self.finish_typed(io, turn, format!("[Binary: {mime}, {len} bytes]"), false, None);
+                        self.finish_typed(io, turn, format!("[Binary: {mime}, {len} bytes]"), false, None, None);
                     }
                 }
             }
             Finished::ActionHandled(outcome) => {
-                self.finish_typed(io, turn, outcome.text, outcome.attachments, outcome.display_text);
+                self.finish_typed(io, turn, outcome.text, outcome.attachments, outcome.display_text, outcome.markdown);
             }
             Finished::Failed(message) => {
                 io.log(LogLevel::Warn, &format!("Typed turn failed: {message}"));
@@ -1796,12 +1800,22 @@ impl Core {
         }
     }
 
-    fn finish_typed(&mut self, io: &dyn SessionIo, turn: u64, text: String, attachments: bool, bubble: Option<String>) {
+    /// `bubble` and `markdown`: an action's words for the log, when they
+    /// differ from what's said, and as markdown.
+    fn finish_typed(
+        &mut self,
+        io: &dyn SessionIo,
+        turn: u64,
+        text: String,
+        attachments: bool,
+        bubble: Option<String>,
+        markdown: Option<String>,
+    ) {
         let Some(typed) = self.typed.remove(&turn) else { return };
         let Some(reply) = typed.reply else { return };
         let markdown = match &reply {
             EngineReply::Text { markdown, .. } => markdown.clone(),
-            _ => None,
+            _ => markdown,
         };
         // An answer shown while it was written always takes its final form.
         // Otherwise an empty one logs nothing: a silent envelope (the first

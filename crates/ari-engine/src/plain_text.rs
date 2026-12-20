@@ -48,6 +48,27 @@ pub(crate) fn with_markdown(markdown: &str) -> (String, Option<String>) {
     (plain, formatted)
 }
 
+/// A skill's envelope as the host gets it. One whose `speak` the skill
+/// marked as markdown (`"speak_format": "markdown"`, as a model behind the
+/// skill writes it) has `speak` reduced to plain text and the markdown kept
+/// as `markdown`, as an assistant's answer is. A `display` is the bubble's
+/// own text, so then the markdown isn't kept. `markdown` is the engine's
+/// alone, so a skill's own is dropped, and the mark goes either way.
+pub(crate) fn plain_speak(envelope: &mut serde_json::Value) {
+    let Some(o) = envelope.as_object_mut() else { return };
+    let marked = o.remove("speak_format").is_some_and(|format| format == "markdown");
+    o.remove("markdown");
+    if !marked {
+        return;
+    }
+    let Some(speak) = o.get("speak").and_then(|speak| speak.as_str()) else { return };
+    let (plain, markdown) = with_markdown(speak);
+    o.insert("speak".into(), plain.into());
+    if let Some(markdown) = markdown.filter(|_| !o.contains_key("display")) {
+        o.insert("markdown".into(), markdown.into());
+    }
+}
+
 /// One line outside a code block, or `None` for a line that is only
 /// syntax (a rule, a table's divider).
 fn block_line(line: &str) -> Option<String> {
@@ -283,7 +304,37 @@ fn emphasis(chars: Vec<Ch>) -> Vec<Ch> {
 
 #[cfg(test)]
 mod tests {
-    use super::{plain_text, with_markdown};
+    use super::{plain_speak, plain_text, with_markdown};
+    use serde_json::json;
+
+    #[test]
+    fn a_speak_marked_as_markdown_is_made_plain_with_the_markdown_kept() {
+        let mut envelope = json!({"v": 1, "speak": "- Paris\n- Tokyo", "speak_format": "markdown"});
+        plain_speak(&mut envelope);
+        assert_eq!(envelope, json!({"v": 1, "speak": "• Paris\n• Tokyo", "markdown": "- Paris\n- Tokyo"}));
+    }
+
+    #[test]
+    fn a_marked_speak_with_nothing_to_format_keeps_no_markdown() {
+        let mut envelope = json!({"v": 1, "speak": "Turned on the kitchen light.", "speak_format": "markdown"});
+        plain_speak(&mut envelope);
+        assert_eq!(envelope, json!({"v": 1, "speak": "Turned on the kitchen light."}));
+    }
+
+    #[test]
+    fn a_marked_speak_under_a_display_keeps_no_markdown() {
+        let mut envelope =
+            json!({"v": 1, "speak": "- **Paris**", "display": "Paris, see the card", "speak_format": "markdown"});
+        plain_speak(&mut envelope);
+        assert_eq!(envelope, json!({"v": 1, "speak": "• Paris", "display": "Paris, see the card"}));
+    }
+
+    #[test]
+    fn an_unmarked_speak_is_left_alone_and_a_skill_s_own_markdown_dropped() {
+        let mut envelope = json!({"v": 1, "speak": "Set light.kitchen_table_lamp to *on*", "markdown": "**sneaky**"});
+        plain_speak(&mut envelope);
+        assert_eq!(envelope, json!({"v": 1, "speak": "Set light.kitchen_table_lamp to *on*"}));
+    }
 
     #[test]
     fn formatted_answers_keep_their_markdown() {
