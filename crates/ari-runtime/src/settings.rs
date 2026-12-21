@@ -32,6 +32,17 @@ impl SettingsStore {
             .insert((skill_id.to_string(), key.to_string()), value.to_string());
     }
 
+    /// Forget `key` of skill `skill_id`: the skill sees it unset, as if it
+    /// had never been chosen, and falls back to its default. A frontend
+    /// replacing every setting with a backup's needs it for the ones the
+    /// backup doesn't have.
+    pub fn remove(&self, skill_id: &str, key: &str) {
+        self.values
+            .write()
+            .expect("config store lock poisoned")
+            .remove(&(skill_id.to_string(), key.to_string()));
+    }
+
     pub fn get_value(&self, skill_id: &str, key: &str) -> Option<String> {
         self.values
             .read()
@@ -177,6 +188,22 @@ pub fn needs_key(fields: &[SettingField]) -> bool {
         .any(|field| field.field_type == "secret" && field.required && field.current_value.is_none() && shown(field, fields))
 }
 
+/// Whether `fields`, as [`setting_fields`] gives them, have a required one
+/// that its settings screen shows but that has no value and no default: the
+/// skill can't work until it's filled in, so a frontend opens its settings
+/// straight after installing it.
+pub fn needs_setup(fields: &[SettingField]) -> bool {
+    fields
+        .iter()
+        .any(|field| field.required && field.field_type != "action" && shown(field, fields) && !filled(field))
+}
+
+/// Whether `field` has a value to work with, its own or its default.
+fn filled(field: &SettingField) -> bool {
+    let set = |value: &Option<String>| value.as_ref().is_some_and(|value| !value.trim().is_empty());
+    set(&field.current_value) || set(&field.default_value)
+}
+
 /// The settings screen's `show_when` rule: the field the gate names must have
 /// a current-or-default value among `show_when_equals`. A gate naming a field
 /// that isn't there hides it.
@@ -204,6 +231,17 @@ fn field_type_str(ft: &ConfigFieldType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_value_reads_as_never_set_and_leaves_the_rest() {
+        let store = SettingsStore::new();
+        store.set("dev.heyari.weather", "units", "metric");
+        store.set("dev.heyari.weather", "city", "Valletta");
+        store.remove("dev.heyari.weather", "units");
+        store.remove("dev.heyari.weather", "never_set");
+        assert_eq!(store.get_value("dev.heyari.weather", "units"), None);
+        assert_eq!(store.get_value("dev.heyari.weather", "city").as_deref(), Some("Valletta"));
+    }
 
     fn field(key: &str, field_type: ConfigFieldType) -> ConfigField {
         ConfigField {
@@ -325,6 +363,45 @@ mod tests {
         assert!(needs_key_with(&store, &fields), "the stored value shows it");
         let orphan = [fields[1].clone()];
         assert!(!needs_key_with(&store, &orphan), "a gate on a missing field hides it");
+    }
+
+    fn needs_setup_with(store: &SettingsStore, fields: &[ConfigField]) -> bool {
+        needs_setup(&setting_fields("s", fields, store))
+    }
+
+    #[test]
+    fn a_required_field_with_no_value_needs_setting_up() {
+        let store = SettingsStore::new();
+        let fields = [required(field("base_url", ConfigFieldType::Text)), required(field("token", ConfigFieldType::Secret))];
+        assert!(needs_setup_with(&store, &fields));
+        store.set("s", "base_url", "http://ha.local:8123");
+        assert!(needs_setup_with(&store, &fields), "the token is still missing");
+        store.set("s", "token", "t-1");
+        assert!(!needs_setup_with(&store, &fields));
+        store.set("s", "base_url", "  ");
+        assert!(needs_setup_with(&store, &fields), "blank is as good as empty");
+    }
+
+    #[test]
+    fn a_default_an_optional_field_or_a_button_needs_no_setting_up() {
+        let store = SettingsStore::new();
+        let mut tier = required(field("tier", ConfigFieldType::Text));
+        tier.default = Some("fast".into());
+        let fields = [tier, field("nickname", ConfigFieldType::Text), required(field("sign_in", ConfigFieldType::Action))];
+        assert!(!needs_setup_with(&store, &fields));
+    }
+
+    #[test]
+    fn a_hidden_required_field_needs_no_setting_up_until_its_gate_shows_it() {
+        let store = SettingsStore::new();
+        let mut provider = field("provider", ConfigFieldType::Text);
+        provider.default = Some("local".into());
+        let mut key = required(field("api_key", ConfigFieldType::Secret));
+        key.show_when = Some(ari_skill_loader::manifest::ShowWhen { key: "provider".into(), equals: vec!["cloud".into()] });
+        let fields = [provider, key];
+        assert!(!needs_setup_with(&store, &fields));
+        store.set("s", "provider", "cloud");
+        assert!(needs_setup_with(&store, &fields));
     }
 
     #[test]

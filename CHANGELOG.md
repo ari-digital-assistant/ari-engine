@@ -19,6 +19,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ari_core::model_memory`: whether an on-device model fits a device's memory, the size
+  it was sold with, and which model to recommend, for phones (Android's figures, moved
+  from `PhoneMemory.kt`) and computers. Through ari-ffi as `phone_memory_gb`,
+  `phone_memory_fit`, `phone_memory_minimum_gb` and `phone_recommended_model`.
+- `ari_core::settings_backup`: the settings backup file, moved from Android's
+  `SettingsTransfer.kt` so every Ari reads and writes the same one, and the
+  `assistant_config_<skill>_<key>` names of skill settings in it. Through ari-ffi as
+  `settings_backup_encode`, `settings_backup_parse` and `split_skill_setting_name`.
+  `skill_changes` decides what reading a backup does to the skills' settings: a skill the
+  file lists is set as the file has it, one it doesn't list is left alone, and a file from
+  the other kind of device leaves this one's calendars and task lists as they are.
+  Through ari-ffi as `settings_backup_skill_changes`. `keeps_unlisted` says when a
+  setting the file leaves out stays as it is: a phone reading a computer's file keeps its
+  own listening modes, voice and the rest. Through ari-ffi as
+  `settings_backup_keeps_unlisted`.
+- `SettingsStore::remove`, so a frontend can put a skill's setting back to its default.
+- `ari_voice::wake_samples`: the wake word sample recorder's measuring (level, takes,
+  loudness, too quiet, the countdown, marks and the ten-minute cap) and its files and
+  notes, moved from Android's `WakeSampleRecorder.kt` and `WakeSampleStore.kt`. Through
+  ari-ffi as `FfiWakeSampleRecording`, `save_wake_sample` and `list_wake_samples`.
+- `ari_voice::contrib`: sharing kept recordings with heyari.dev, moved from Android's
+  `contrib/`: which clips a run sends, sealing what's there when sharing goes on, the
+  two-step upload, deleting what's been shared and checking a contributor code. The
+  frontend keeps the switches, the code and the watermarks through `ContribHost`, and
+  decides when to run. Through ari-ffi as `contrib_sweep`, `contrib_seal`,
+  `contrib_delete_all` and `contrib_parse_contributor_code`. Unlike Android's own client,
+  an upload storage can't take for the moment (5xx, 408, 429) is tried again next run
+  instead of dropped.
+- `SkillRegistry::needs_setup`: whether an installed skill has a required setting still
+  empty (one its settings screen shows, with no value and no default), so a frontend can
+  open its settings straight after installing it. Through ari-ffi as
+  `SkillRegistry::skill_needs_setup`.
 - A skill can mark its spoken words as markdown, with `"speak_format": "markdown"`, when a
   model behind it wrote them, as Home Assistant's conversation agent does. The engine
   then makes `speak` plain text and keeps the markdown as the envelope's `markdown`,

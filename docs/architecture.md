@@ -368,6 +368,7 @@ before it could cancel.
 | Microphone, and whether a wake can show itself | `ari-android/.../wakeword/WakeWordService.kt` |
 | Voice session (turns, wake verification, re-arm, barge-in, dictation, typed turns) | `ari-engine/crates/ari-voice/src/session/` |
 | Debug captures, false-wake rules | `ari-engine/crates/ari-voice/src/session/captures.rs`, `false_wake.rs` |
+| Sharing captures for training: which clips go, sealing, the contribution endpoint | `ari-engine/crates/ari-voice/src/contrib.rs`; Android's schedule and storage in `ari-android/.../contrib/` |
 | Session host: overlay state, cue, speech, actions, log | `ari-android/.../voice/VoiceSession.kt` |
 | Audio ring and listen feed | `ari-engine/crates/ari-voice/src/pipeline.rs`, `ring.rs` |
 | STT (sherpa-onnx's C API, cloud) | `ari-engine/crates/ari-voice/src/stt.rs`, `sherpa/`, `endpoint.rs` |

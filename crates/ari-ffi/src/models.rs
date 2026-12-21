@@ -5,6 +5,7 @@
 
 use ari_core::llm_models::{self, LlmModel};
 use ari_core::model_manifest::{ManifestFile, ModelManifest};
+use ari_core::model_memory::{MemoryFit, PHONE};
 use ari_voice::stt_models::{self, SttModel};
 use thiserror::Error;
 
@@ -101,6 +102,52 @@ pub fn llm_models() -> Vec<FfiLlmModel> {
     llm_models::ALL.into_iter().map(Into::into).collect()
 }
 
+/// How an on-device model suits the phone's memory
+/// ([`ari_core::model_memory`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiMemoryFit {
+    Fits,
+    Tight,
+    TooBig,
+}
+
+impl From<MemoryFit> for FfiMemoryFit {
+    fn from(fit: MemoryFit) -> Self {
+        match fit {
+            MemoryFit::Fits => Self::Fits,
+            MemoryFit::Tight => Self::Tight,
+            MemoryFit::TooBig => Self::TooBig,
+        }
+    }
+}
+
+/// The memory the phone was sold with, in GB, from the total Android
+/// reports (`ActivityManager.MemoryInfo.totalMem`); `None` when unknown.
+#[uniffi::export]
+pub fn phone_memory_gb(total_bytes: i64) -> Option<u32> {
+    PHONE.sold_gb(u64::try_from(total_bytes).unwrap_or(0))
+}
+
+/// How model `model_id` suits a phone of `phone_gb`; `None` for an id the
+/// engine doesn't offer.
+#[uniffi::export]
+pub fn phone_memory_fit(model_id: String, phone_gb: u32) -> Option<FfiMemoryFit> {
+    llm_models::by_id(&model_id).map(|model| PHONE.fit(&model, phone_gb).into())
+}
+
+/// The smallest phone, in GB, that model `model_id` isn't too big for.
+#[uniffi::export]
+pub fn phone_memory_minimum_gb(model_id: String) -> Option<u32> {
+    llm_models::by_id(&model_id).map(|model| PHONE.minimum_gb(&model))
+}
+
+/// The id of the most capable model that fits a phone of `phone_gb`
+/// comfortably, or `None` when none does.
+#[uniffi::export]
+pub fn phone_recommended_model(phone_gb: u32) -> Option<String> {
+    PHONE.recommended(phone_gb).map(|model| model.id.to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiModelManifest {
     pub version: String,
@@ -178,5 +225,178 @@ mod tests {
         assert_eq!(manifest.files[0].name, "a.onnx");
         assert_eq!(manifest.files[0].size_bytes, 5);
         assert!(matches!(parse_model_manifest("{}".into()), Err(FfiManifestError::Invalid { .. })));
+    }
+}
+
+/// A setting in a settings backup ([`ari_core::settings_backup`]).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiBackupSetting {
+    Text { value: String },
+    Switch { value: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSettingsBackup {
+    pub settings: std::collections::HashMap<String, FfiBackupSetting>,
+    pub auto_update: Option<bool>,
+    pub auto_update_on_metered: Option<bool>,
+    pub skills: Vec<String>,
+}
+
+#[derive(Debug, Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum FfiBackupError {
+    #[error("not an Ari settings backup")]
+    NotAnExport,
+    #[error("a settings backup from a newer Ari")]
+    FromNewerAri,
+}
+
+/// The backup file's text for `backup`.
+#[uniffi::export]
+pub fn settings_backup_encode(backup: FfiSettingsBackup) -> String {
+    use ari_core::settings_backup::{self, Backup, Setting};
+    settings_backup::encode(&Backup {
+        settings: backup
+            .settings
+            .into_iter()
+            .map(|(name, value)| {
+                let value = match value {
+                    FfiBackupSetting::Text { value } => Setting::Text(value),
+                    FfiBackupSetting::Switch { value } => Setting::Switch(value),
+                };
+                (name, value)
+            })
+            .collect(),
+        auto_update: backup.auto_update,
+        auto_update_on_metered: backup.auto_update_on_metered,
+        skills: backup.skills,
+    })
+}
+
+/// Read a backup file's text.
+#[uniffi::export]
+pub fn settings_backup_parse(text: String) -> Result<FfiSettingsBackup, FfiBackupError> {
+    use ari_core::settings_backup::{self, BackupError, Setting};
+    let backup = settings_backup::parse(&text).map_err(|error| match error {
+        BackupError::NotAnExport => FfiBackupError::NotAnExport,
+        BackupError::FromNewerAri => FfiBackupError::FromNewerAri,
+    })?;
+    Ok(FfiSettingsBackup {
+        settings: backup
+            .settings
+            .into_iter()
+            .map(|(name, value)| {
+                let value = match value {
+                    Setting::Text(value) => FfiBackupSetting::Text { value },
+                    Setting::Switch(value) => FfiBackupSetting::Switch { value },
+                };
+                (name, value)
+            })
+            .collect(),
+        auto_update: backup.auto_update,
+        auto_update_on_metered: backup.auto_update_on_metered,
+        skills: backup.skills,
+    })
+}
+
+/// A skill setting's id and key from its stored name
+/// (`assistant_config_<skill>_<key>`), or `None` for a name that isn't one.
+#[uniffi::export]
+pub fn split_skill_setting_name(name: String) -> Option<FfiSkillSettingName> {
+    ari_core::settings_backup::split_skill_setting_name(&name).map(|(skill, key)| {
+        FfiSkillSettingName { skill_id: skill.to_string(), key: key.to_string() }
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSkillSettingName {
+    pub skill_id: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSkillSettingValue {
+    pub skill_id: String,
+    pub key: String,
+    pub value: String,
+}
+
+/// The kind of Ari reading a backup ([`ari_core::settings_backup::Origin`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiBackupOrigin {
+    Phone,
+    Computer,
+}
+
+/// What reading a backup does to the skills' settings.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSkillChanges {
+    pub set: Vec<FfiSkillSettingValue>,
+    /// Back to the skill's default.
+    pub forget: Vec<FfiSkillSettingName>,
+}
+
+/// What reading `backup` on a `here` does to the skill settings it has now
+/// (secrets left out). `own` are the settings that name something on the
+/// device itself, its calendars and task lists. See
+/// [`ari_core::settings_backup::skill_changes`].
+#[uniffi::export]
+pub fn settings_backup_skill_changes(
+    backup: FfiSettingsBackup,
+    current: Vec<FfiSkillSettingValue>,
+    own: Vec<FfiSkillSettingName>,
+    here: FfiBackupOrigin,
+) -> FfiSkillChanges {
+    use ari_core::settings_backup;
+    let backup = to_backup(backup);
+    let current: Vec<_> = current.into_iter().map(|c| (c.skill_id, c.key, c.value)).collect();
+    let own = own.into_iter().map(|o| (o.skill_id, o.key)).collect();
+    let here = to_origin(here);
+    let changes = settings_backup::skill_changes(&backup, &current, &own, here);
+    FfiSkillChanges {
+        set: changes
+            .set
+            .into_iter()
+            .map(|(skill_id, key, value)| FfiSkillSettingValue { skill_id, key, value })
+            .collect(),
+        forget: changes.forget.into_iter().map(|(skill_id, key)| FfiSkillSettingName { skill_id, key }).collect(),
+    }
+}
+
+/// Whether reading `backup` on a `here` leaves the settings the file doesn't
+/// have as they are, instead of putting them back to their defaults: a
+/// phone reading a computer's file keeps its own listening modes, voice and
+/// the rest. See [`ari_core::settings_backup::keeps_unlisted`].
+#[uniffi::export]
+pub fn settings_backup_keeps_unlisted(backup: FfiSettingsBackup, here: FfiBackupOrigin) -> bool {
+    ari_core::settings_backup::keeps_unlisted(&to_backup(backup), to_origin(here))
+}
+
+fn to_backup(backup: FfiSettingsBackup) -> ari_core::settings_backup::Backup {
+    use ari_core::settings_backup::{Backup, Setting};
+    Backup {
+        settings: backup
+            .settings
+            .into_iter()
+            .map(|(name, value)| {
+                let value = match value {
+                    FfiBackupSetting::Text { value } => Setting::Text(value),
+                    FfiBackupSetting::Switch { value } => Setting::Switch(value),
+                };
+                (name, value)
+            })
+            .collect(),
+        auto_update: backup.auto_update,
+        auto_update_on_metered: backup.auto_update_on_metered,
+        skills: backup.skills,
+    }
+}
+
+fn to_origin(here: FfiBackupOrigin) -> ari_core::settings_backup::Origin {
+    use ari_core::settings_backup::Origin;
+    match here {
+        FfiBackupOrigin::Phone => Origin::Phone,
+        FfiBackupOrigin::Computer => Origin::Computer,
     }
 }

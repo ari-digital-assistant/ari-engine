@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 mod assistant_registry;
+mod contrib;
 mod devices;
 mod envelope;
 mod models;
@@ -22,6 +23,7 @@ mod settings_store;
 mod skill_registry;
 mod voice;
 mod voice_pipeline;
+mod wake_samples;
 
 pub use assistant_registry::{
     AssistantRegistry, FfiAssistantEntry, FfiConfigField, FfiSelectOption,

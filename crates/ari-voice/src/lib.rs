@@ -10,6 +10,7 @@
 //! wraps it for Kotlin.
 
 pub mod cloud_stt;
+pub mod contrib;
 pub mod detector;
 pub mod endpoint;
 pub mod espeak;
@@ -30,3 +31,4 @@ pub mod vote;
 pub mod wake_log;
 pub mod wake_model;
 pub mod wake_phrase;
+pub mod wake_samples;

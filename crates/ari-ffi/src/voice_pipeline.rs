@@ -954,7 +954,7 @@ pub fn wake_model_files(model: FfiWakeWordModel) -> Vec<String> {
 /// 16-bit little-endian PCM as samples. Audio crosses UniFFI as bytes: a
 /// `Vec<i16>` arrives in Kotlin as a boxed `List<Short>`, and the tuner sends
 /// a whole session's audio through many times over.
-fn samples(pcm: &[u8]) -> Vec<i16> {
+pub(crate) fn samples(pcm: &[u8]) -> Vec<i16> {
     pcm.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect()
 }
 

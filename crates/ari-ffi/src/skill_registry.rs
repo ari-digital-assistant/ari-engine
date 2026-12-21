@@ -517,6 +517,12 @@ impl SkillRegistry {
         Ok(self.inner.get_skill_settings(&id, &locale)?.into_iter().map(Into::into).collect())
     }
 
+    /// Whether installed skill `id` has a required setting still empty, so
+    /// the app waits for it before offering the skill the assistant's job.
+    pub fn skill_needs_setup(&self, id: String) -> bool {
+        self.inner.needs_setup(&id)
+    }
+
     /// Write a single setting value to the shared store. Equivalent to
     /// calling [`SkillSettingsStore::set_value`] directly — kept on this
     /// struct so the per-skill settings UI can flow through one

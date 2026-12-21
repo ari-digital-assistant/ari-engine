@@ -1,6 +1,8 @@
 pub mod envelope;
 pub mod llm_models;
 pub mod model_manifest;
+pub mod model_memory;
+pub mod settings_backup;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

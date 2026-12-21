@@ -16,7 +16,7 @@ use ari_skill_loader::{
     SkillStore, Skillfile, StoreError, TrustRoot, capability_name, check_updates, install_by_id, install_update,
 };
 
-use crate::settings::{SettingField, SettingsStore, playable_fields, setting_fields};
+use crate::settings::{SettingField, SettingsStore, needs_setup, playable_fields, setting_fields};
 
 /// Auto-derive the locale list for an on-disk skill bundle. Reads
 /// `SKILL.{locale}.md` and `strings/{locale}.json` file presence per
@@ -437,6 +437,14 @@ impl SkillRegistry {
         let provider = self.options.media_services_provider.clone();
         let fields = playable_fields(ext.settings, || provider.available().into_iter().map(|service| service.id).collect());
         Ok(setting_fields(id, &fields, &self.settings))
+    }
+
+    /// Whether installed skill `id` has a required setting still empty
+    /// ([`needs_setup`]), so a frontend opens its settings straight after
+    /// installing it. One that isn't installed, or won't read, has nothing
+    /// to fill in.
+    pub fn needs_setup(&self, id: &str) -> bool {
+        self.get_skill_settings(id, "en").is_ok_and(|fields| needs_setup(&fields))
     }
 
     /// Remove installed skill `id` and its `storage_kv` state. Reload the
