@@ -39,8 +39,8 @@ const MAX_SCREENSHOT_BYTES: u64 = 1024 * 1024;
 const MAX_SCREENSHOTS_PER_PLATFORM: usize = 6;
 
 use ari_skill_loader::{
-    capability_name, load_single_skill_dir_with, load_skill_directory_with, HostCapabilities,
-    LoadFailure, LoadOptions, LoadReport, Skillfile,
+    capability_name, engine_supports, load_single_skill_dir_with, load_skill_directory_with,
+    HostCapabilities, LoadFailure, LoadOptions, LoadReport, Skillfile, SKILL_API_VERSION,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -201,6 +201,9 @@ struct Row {
     /// `type` by `render_json` (this crate hand-rolls JSON — no serde derive).
     skill_type: String,
     version: Option<String>,
+    /// The manifest's `engine` range, which the index carries so a client
+    /// can tell it can't run the skill without downloading it.
+    engine: Option<String>,
     name: Option<String>,
     /// The manifest's `display_name`, such as "Home Assistant", if it has
     /// one. Emitted as the JSON key `display_name`.
@@ -249,6 +252,7 @@ impl Row {
             id: None,
             skill_type: "skill".to_string(),
             version: None,
+            engine: None,
             name: None,
             display_name: None,
             description: None,
@@ -272,6 +276,7 @@ impl Row {
             id: None,
             skill_type: "skill".to_string(),
             version: None,
+            engine: None,
             name: None,
             display_name: None,
             description: None,
@@ -300,12 +305,14 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
     if let Some(skill) = report.skills.first() {
         let fields = read_manifest_fields(path);
         let shots = read_screenshots(path);
+        let failures = with_engine_failure(shots.failures, fields.engine.as_deref());
         out.push(Row {
             path: path.to_path_buf(),
-            ok: shots.failures.is_empty(),
+            ok: failures.is_empty(),
             id: Some(skill.id().to_string()),
             skill_type: "skill".to_string(),
             version: fields.version,
+            engine: fields.engine,
             name: fields.name,
             display_name: fields.display_name,
             description: fields.description,
@@ -318,7 +325,7 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
             localizations: fields.localizations,
             suggest: fields.suggest,
             screenshots: shots.by_platform,
-            failures: shots.failures,
+            failures,
             warnings: fields.warnings,
         });
         return;
@@ -328,12 +335,14 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
     if let Some(entry) = report.assistants.first() {
         let fields = read_manifest_fields(path);
         let shots = read_screenshots(path);
+        let failures = with_engine_failure(shots.failures, fields.engine.as_deref());
         out.push(Row {
             path: path.to_path_buf(),
-            ok: shots.failures.is_empty(),
+            ok: failures.is_empty(),
             id: Some(entry.id.clone()),
             skill_type: "assistant".to_string(),
             version: fields.version,
+            engine: fields.engine,
             name: Some(entry.name.clone()),
             display_name: entry.display_name.clone(),
             description: Some(entry.description.clone()),
@@ -346,7 +355,7 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
             localizations: fields.localizations,
             suggest: fields.suggest,
             screenshots: shots.by_platform,
-            failures: shots.failures,
+            failures,
             warnings: fields.warnings,
         });
         return;
@@ -358,6 +367,7 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
             id: None,
             skill_type: "skill".to_string(),
             version: None,
+            engine: None,
             name: None,
             display_name: None,
             description: None,
@@ -381,6 +391,7 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
         id: None,
         skill_type: "skill".to_string(),
         version: None,
+        engine: None,
         name: None,
         display_name: None,
         description: None,
@@ -398,6 +409,19 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
     });
 }
 
+/// `failures`, plus one when the manifest's `engine` range doesn't include
+/// this engine's skill API version. CI builds the validator from ari-engine's
+/// main, so such a range is one no Ari meets yet, or a typo, and either way
+/// would hide the skill from everyone.
+fn with_engine_failure(mut failures: Vec<String>, engine: Option<&str>) -> Vec<String> {
+    if let Some(range) = engine.filter(|range| !engine_supports(range)) {
+        failures.push(format!(
+            "`engine: \"{range}\"` doesn't include this engine's skill API version {SKILL_API_VERSION}, so no Ari would install it"
+        ));
+    }
+    failures
+}
+
 /// Re-parse the canonical-locale manifest to pull the descriptive
 /// frontmatter fields for rows the loader accepted. The loader
 /// returns `Box<dyn Skill>` which only exposes id/specificity — the
@@ -406,6 +430,7 @@ fn push_rows_from_report(out: &mut Vec<Row>, path: &Path, report: &LoadReport) {
 #[derive(Default)]
 struct ManifestFields {
     version: Option<String>,
+    engine: Option<String>,
     name: Option<String>,
     display_name: Option<String>,
     description: Option<String>,
@@ -469,6 +494,7 @@ fn read_manifest_fields(skill_dir: &Path) -> ManifestFields {
             out.warnings.push(e.to_string());
         }
         out.version = Some(ext.version);
+        out.engine = Some(ext.engine);
         out.display_name = ext.display_name;
         out.author = ext.author;
         out.homepage = ext.homepage;
@@ -798,6 +824,7 @@ fn json_for_rows(rows: &[Row]) -> String {
         push_json_opt(&mut out, "id", row.id.as_deref(), true);
         push_json_kv(&mut out, "type", &row.skill_type, true);
         push_json_opt(&mut out, "version", row.version.as_deref(), true);
+        push_json_opt(&mut out, "engine", row.engine.as_deref(), true);
         push_json_opt(&mut out, "name", row.name.as_deref(), true);
         if let Some(display_name) = &row.display_name {
             push_json_kv(&mut out, "display_name", display_name, true);
@@ -1409,6 +1436,53 @@ Greet skill.
             json.contains("\"type\": \"skill\""),
             "JSON must carry the skill type, got:\n{json}"
         );
+        assert!(
+            json.contains("\"engine\": \">=0.3\","),
+            "JSON must carry the engine range for the index, got:\n{json}"
+        );
+    }
+
+    #[test]
+    fn an_engine_range_no_ari_meets_fails_the_skill() {
+        let md = |engine: &str| {
+            format!(
+                r#"---
+name: greet
+description: Greets the user.
+metadata:
+  ari:
+    id: ai.example.greet
+    version: "0.1.0"
+    engine: "{engine}"
+    languages: [en]
+    matching:
+      patterns:
+        - keywords: [hello, hi]
+          weight: 0.95
+    examples:
+      - text: "hello"
+      - text: "hi there"
+      - text: "good morning"
+      - text: "hey"
+      - text: "greetings"
+    declarative:
+      response: "Hello!"
+---
+Greet skill.
+"#
+            )
+        };
+        let row = row_for_skill_md("greet", &md(">=999.0"));
+        assert!(!row.ok);
+        assert_eq!(
+            row.failures,
+            [format!(
+                "`engine: \">=999.0\"` doesn't include this engine's skill API version {SKILL_API_VERSION}, so no Ari would install it"
+            )]
+        );
+        let typo = row_for_skill_md("greet", &md("0.6"));
+        assert!(!typo.ok, "a bare version isn't a range: {:?}", typo.failures);
+        assert!(row_for_skill_md("greet", &md(">=0.3")).ok);
     }
 
     #[test]

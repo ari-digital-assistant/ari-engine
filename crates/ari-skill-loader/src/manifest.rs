@@ -19,6 +19,54 @@ const FRONTMATTER_DELIM: &str = "---";
 const NAME_MAX_LEN: usize = 64;
 const DESCRIPTION_MAX_LEN: usize = 1024;
 
+// ── Engine compatibility ──────────────────────────────────────────────
+
+/// The version of what skills can use: host imports, capabilities and
+/// manifest fields. A skill's `metadata.ari.engine` range is checked against
+/// it, so an Ari never offers a skill it can't load (ari-android#59). Raise
+/// the minor version whenever skills gain something an older engine would
+/// refuse, such as a host import or a setting type, and have the first skill
+/// that uses it ask for the new version.
+///
+/// 0.6 is the first version anything checks: it brought
+/// `media_service_details` and settings that belong to a music service.
+/// Ranges written before it ask for nothing an engine with the check lacks.
+pub const SKILL_API_VERSION: &str = "0.6.0";
+
+/// Whether this engine's [`SKILL_API_VERSION`] is in `range`, comma-separated
+/// comparisons such as `">=0.6"` or `">=0.3,<0.4"`. A range that isn't one is
+/// never met, so a typo hides a skill rather than offering one that may not
+/// load; the validator refuses such a range before it is published.
+pub fn engine_supports(range: &str) -> bool {
+    range_includes(SKILL_API_VERSION, range)
+}
+
+fn range_includes(version: &str, range: &str) -> bool {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    range.split(',').all(|comparison| {
+        let comparison = comparison.trim();
+        let Some(at) = comparison.find(|c: char| c.is_ascii_digit()) else {
+            return false;
+        };
+        let (op, bound) = comparison.split_at(at);
+        let numeric = bound
+            .split('.')
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
+        if !numeric {
+            return false;
+        }
+        let order = crate::store::compare_versions(version, bound);
+        match op.trim() {
+            ">=" => order != Less,
+            ">" => order == Greater,
+            "<=" => order != Greater,
+            "<" => order == Less,
+            "=" => order == Equal,
+            _ => false,
+        }
+    })
+}
+
 // ── Skill type ────────────────────────────────────────────────────────
 
 /// Distinguishes regular skills (enter ranking rounds) from assistant
@@ -617,6 +665,8 @@ pub struct AriExtension {
     pub starter: Option<String>,
     pub author: Option<String>,
     pub homepage: Option<String>,
+    /// The skill API versions this skill runs on, such as `">=0.6"`: see
+    /// [`engine_supports`].
     pub engine: String,
     pub capabilities: Vec<Capability>,
     pub platforms: Option<Vec<String>>,
@@ -3896,5 +3946,31 @@ body
 "#;
         let sf = crate::manifest::Skillfile::parse(md, None).expect("parse");
         assert!(sf.ari_extension.unwrap().fallback.is_none());
+    }
+
+    #[test]
+    fn an_engine_range_is_met_when_every_comparison_holds() {
+        let met = [">=0.3", ">=0.6", ">=0.6.0", ">0.5.9", "<0.7", "<=0.6", "=0.6", ">=0.5,<0.7", " >= 0.6 , < 1 "];
+        for range in met {
+            assert!(range_includes("0.6.0", range), "{range:?} should include 0.6.0");
+        }
+        let unmet = [">=0.7", ">0.6", "<0.6", "<=0.5.9", "=0.5", ">=0.3,<0.4"];
+        for range in unmet {
+            assert!(!range_includes("0.6.0", range), "{range:?} should not include 0.6.0");
+        }
+    }
+
+    #[test]
+    fn an_engine_range_that_is_not_one_is_never_met() {
+        for range in ["", "0.6", "^0.6", "~0.6", ">=", ">=0.6-beta", ">=0..6", ">=0.6,", "=>0.6", "*"] {
+            assert!(!range_includes("0.6.0", range), "{range:?} should not parse as a range");
+        }
+    }
+
+    #[test]
+    fn every_range_the_registry_published_before_the_check_still_runs_here() {
+        for range in [">=0.1", ">=0.3", ">=0.4", ">=0.5"] {
+            assert!(engine_supports(range), "{range:?}");
+        }
     }
 }

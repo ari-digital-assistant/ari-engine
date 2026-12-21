@@ -23,6 +23,7 @@
 use crate::bundle::{install_from_bytes, BundleError};
 use crate::host_capabilities::{parse_capability, HostCapabilities};
 use crate::loader::LoadOptions;
+use crate::manifest::{engine_supports, SKILL_API_VERSION};
 use crate::signature::TrustRoot;
 use crate::store::{compare_versions, InstalledSkill, SkillStore};
 use serde::{Deserialize, Serialize};
@@ -111,6 +112,9 @@ pub enum RegistryError {
         attempted: String,
     },
 
+    #[error("{id} asks for engine {range}, and this engine's skill API is {api}", api = SKILL_API_VERSION)]
+    UnsupportedEngine { id: String, range: String },
+
     #[error(transparent)]
     Install(#[from] BundleError),
 }
@@ -156,6 +160,11 @@ fn default_skill_type() -> String {
 pub struct IndexEntry {
     pub id: String,
     pub version: String,
+    /// The manifest's `engine` range, so a client can tell it can't run a
+    /// skill without downloading it ([`IndexEntry::runs_on_this_engine`]).
+    /// None in indexes published before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
     /// The skill's identifier, such as "home-assistant": its directory's name.
     pub name: String,
     pub description: String,
@@ -255,6 +264,13 @@ pub struct LocalizedDisplay {
 }
 
 impl IndexEntry {
+    /// Whether this engine can run the skill, by its `engine` range
+    /// ([`engine_supports`]). An index from before the field says nothing,
+    /// so its skills are taken to run, as they were before.
+    pub fn runs_on_this_engine(&self) -> bool {
+        self.engine.as_deref().is_none_or(engine_supports)
+    }
+
     /// The capabilities this skill declares that `host` doesn't provide, by
     /// name: empty when it would load there. An assistant needs none, as the
     /// loader checks none for one. A name this build doesn't know is one no
@@ -551,12 +567,18 @@ impl RegistryClient {
 /// [`AvailableUpdate`] per skill whose index version is strictly newer than
 /// what's installed. Skills in the index that aren't installed locally are
 /// ignored — this function is for updates only, not for discovery.
+///
+/// A version this engine can't run isn't an update: installing it would
+/// fail, and the installed version keeps working (ari-android#59).
 pub fn check_updates(store: &SkillStore, index: &Index) -> Vec<AvailableUpdate> {
     let mut out: Vec<AvailableUpdate> = Vec::new();
     for entry in &index.skills {
         let Some(installed) = store.get(&entry.id) else {
             continue;
         };
+        if !entry.runs_on_this_engine() {
+            continue;
+        }
         if compare_versions(&entry.version, &installed.version) == std::cmp::Ordering::Greater {
             out.push(AvailableUpdate {
                 id: entry.id.clone(),
@@ -578,6 +600,9 @@ pub fn check_updates(store: &SkillStore, index: &Index) -> Vec<AvailableUpdate> 
 /// All the background worker does is call [`check_updates`] and post a
 /// notification; the user then opens the app and taps update, which
 /// routes here.
+///
+/// A skill whose `engine` range this engine isn't in is refused with
+/// [`RegistryError::UnsupportedEngine`] before anything is downloaded.
 pub fn install_update(
     client: &RegistryClient,
     entry: &IndexEntry,
@@ -585,6 +610,12 @@ pub fn install_update(
     trust_root: &TrustRoot,
     load_options: &LoadOptions,
 ) -> Result<InstalledSkill, RegistryError> {
+    if let Some(range) = entry.engine.as_deref().filter(|range| !engine_supports(range)) {
+        return Err(RegistryError::UnsupportedEngine {
+            id: entry.id.clone(),
+            range: range.to_string(),
+        });
+    }
     let (bundle, sig) = client.fetch_bundle(entry)?;
 
     // Sanity-check the sha256 up front so "the index lied" is distinct
@@ -985,6 +1016,7 @@ metadata:
                 IndexEntry {
                     id: "dev.heyari.coinflip".into(),
                     version: "0.2.0".into(),
+                    engine: None,
                     name: "coin-flip".into(),
                     display_name: None,
                     description: "".into(),
@@ -1005,6 +1037,7 @@ metadata:
                 IndexEntry {
                     id: "dev.heyari.counter".into(),
                     version: "5.0.0".into(),
+                    engine: None,
                     name: "counter".into(),
                     display_name: None,
                     description: "".into(),
@@ -1055,6 +1088,7 @@ metadata:
         let mut entry = IndexEntry {
             id: "dev.heyari.coinflip".into(),
             version: "0.2.0".into(),
+            engine: None,
             name: "coin-flip".into(),
             display_name: None,
             description: "".into(),
@@ -1085,6 +1119,96 @@ metadata:
         entry.version = "0.1.0".into();
         index.skills = vec![entry];
         assert!(check_updates(&store, &index).is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        let _ = std::fs::remove_dir_all(&tmp_storage);
+    }
+
+    fn entry_asking_for(engine: Option<&str>) -> IndexEntry {
+        let mut json = serde_json::json!({
+            "id": "dev.heyari.coinflip", "version": "0.2.0", "name": "coin-flip", "description": "",
+            "bundle": "bundles/dev.heyari.coinflip-0.2.0.tar.gz",
+            "signature": "bundles/dev.heyari.coinflip-0.2.0.tar.gz.sig", "sha256": "deadbeef"
+        });
+        if let Some(engine) = engine {
+            json["engine"] = engine.into();
+        }
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn an_entry_runs_here_when_its_range_has_this_engine_or_it_has_none() {
+        assert!(entry_asking_for(Some(">=0.3")).runs_on_this_engine());
+        assert!(entry_asking_for(None).runs_on_this_engine());
+        assert!(!entry_asking_for(Some(">=999.0")).runs_on_this_engine());
+        assert!(!entry_asking_for(Some("whenever")).runs_on_this_engine());
+    }
+
+    #[test]
+    fn check_updates_leaves_out_a_version_this_engine_cannot_run() {
+        // Music 0.3 against a beta without its host import (ari-android#59):
+        // the update could only fail, and 0.1.0 keeps working.
+        let tmp_root = unique_dir("store-engine");
+        let tmp_storage = unique_dir("storage-engine");
+        let sk = SigningKey::from_bytes(&[44u8; 32]);
+        let trust = TrustRoot::single(sk.verifying_key().as_bytes()).unwrap();
+        let mut store =
+            SkillStore::open(&tmp_root, StorageConfig::new(&tmp_storage), trust.clone()).unwrap();
+        let bundle = make_bundle("coin-flip", &coin_md("0.1.0"));
+        let hash = sha256_hex(&bundle);
+        let mut h = Sha256::new();
+        h.update(&bundle);
+        let sig = sk.sign(&h.finalize()).to_bytes().to_vec();
+        store
+            .install(&bundle, &sig, &hash, &LoadOptions::default())
+            .unwrap();
+
+        let index_of = |entry: IndexEntry| Index {
+            index_version: 1,
+            generated_at: "t".into(),
+            models: None,
+            skills: vec![entry],
+        };
+        assert!(check_updates(&store, &index_of(entry_asking_for(Some(">=999.0")))).is_empty());
+        let updates = check_updates(&store, &index_of(entry_asking_for(Some(">=0.3"))));
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            (updates[0].installed_version.as_str(), updates[0].available_version.as_str()),
+            ("0.1.0", "0.2.0")
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        let _ = std::fs::remove_dir_all(&tmp_storage);
+    }
+
+    #[test]
+    fn install_update_refuses_a_skill_this_engine_cannot_run_before_downloading_it() {
+        // The server has nothing to serve, so a download would fail with a
+        // 404 instead.
+        let server = TestServer::start(HashMap::new());
+        let client = RegistryClient::new().with_base_url(server.base());
+        let tmp_root = unique_dir("store-refuse");
+        let tmp_storage = unique_dir("storage-refuse");
+        let sk = SigningKey::from_bytes(&[45u8; 32]);
+        let trust = TrustRoot::single(sk.verifying_key().as_bytes()).unwrap();
+        let mut store =
+            SkillStore::open(&tmp_root, StorageConfig::new(&tmp_storage), trust.clone()).unwrap();
+
+        let err = install_update(
+            &client,
+            &entry_asking_for(Some(">=999.0")),
+            &mut store,
+            &trust,
+            &LoadOptions::default(),
+        )
+        .unwrap_err();
+        match err {
+            RegistryError::UnsupportedEngine { id, range } => {
+                assert_eq!((id.as_str(), range.as_str()), ("dev.heyari.coinflip", ">=999.0"));
+            }
+            other => panic!("expected UnsupportedEngine, got {other:?}"),
+        }
+        assert!(store.get("dev.heyari.coinflip").is_none());
 
         let _ = std::fs::remove_dir_all(&tmp_root);
         let _ = std::fs::remove_dir_all(&tmp_storage);
@@ -1475,6 +1599,7 @@ metadata:
         let entry = IndexEntry {
             id: "dev.heyari.coinflip".into(),
             version: "0.3.0".into(),
+            engine: None,
             name: "coin-flip".into(),
             display_name: None,
             description: "".into(),
@@ -1502,6 +1627,7 @@ metadata:
         let entry = IndexEntry {
             id: "dev.heyari.legacy".into(),
             version: "0.1.0".into(),
+            engine: None,
             name: "legacy".into(),
             display_name: None,
             description: "".into(),
@@ -1578,6 +1704,7 @@ metadata:
         IndexEntry {
             id: "dev.heyari.timer".into(),
             version: "0.2.0".into(),
+            engine: None,
             name: "timer".into(),
             display_name: None,
             description: "".into(),

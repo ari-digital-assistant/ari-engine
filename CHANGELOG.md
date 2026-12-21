@@ -385,6 +385,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A skill whose `engine` range leaves this engine out is no longer offered as an update,
+  listed in Browse unless it is installed, or suggested, and installing it fails with
+  `UnsupportedEngine` before anything is downloaded
+  ([ari-android#59](https://github.com/ari-digital-assistant/ari-android/issues/59)).
+  The range was required but never checked, so a beta was offered Music 0.3, which calls
+  a host import that beta lacks, and every attempt failed. Ranges are checked against
+  `SKILL_API_VERSION`, now 0.6, which goes up whenever skills gain something an older
+  engine refuses. The registry index carries each skill's range as `engine`, and
+  `ari-skill-validate` emits it and fails a range this engine isn't in.
 - The time skill no longer answers "what time does Tesco close", "what time is the
   match" or "a che ora chiude il supermercato" with the time now: those are the time of
   something else, so they go on to the assistant. "What time is it", "what time do you

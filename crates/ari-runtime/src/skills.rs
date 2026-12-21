@@ -198,6 +198,10 @@ pub enum SkillRegistryError {
     /// a corrupt archive) and was not installed.
     #[error("skill failed verification: {message}")]
     Integrity { message: String },
+    /// The skill's `engine` range doesn't include this engine, so it wasn't
+    /// downloaded: an app update may bring one it does.
+    #[error("skill {id} needs engine {range}, which leaves this one out")]
+    UnsupportedEngine { id: String, range: String },
 }
 
 impl From<RegistryError> for SkillRegistryError {
@@ -211,6 +215,7 @@ impl From<RegistryError> for SkillRegistryError {
             RegistryError::Http(message) => Self::Network { message },
             RegistryError::BadStatus { status, .. } => Self::BadStatus { status: u32::from(status) },
             RegistryError::TooLarge { limit, .. } => Self::TooLarge { limit_bytes: limit as u64 },
+            RegistryError::UnsupportedEngine { id, range } => Self::UnsupportedEngine { id, range },
             // sha mismatch or any bundle-level failure (bad signature, unsafe
             // tar entry, corrupt archive) → the skill couldn't be safely
             // verified. Don't blame the network.
@@ -343,13 +348,16 @@ impl SkillRegistry {
     }
 
     /// Every skill the registry carries, sorted by id, marked when it is
-    /// installed and with what this frontend can't provide for it.
+    /// installed and with what this frontend can't provide for it. One this
+    /// engine can't run is left out unless it is installed: it would only
+    /// fail to install (ari-android#59).
     pub fn browse_registry(&self) -> Result<Vec<BrowseEntry>, SkillRegistryError> {
         let index = self.fetch_index(&RegistryClient::new())?;
         let store = self.store();
         let mut out: Vec<BrowseEntry> = index
             .skills
             .into_iter()
+            .filter(|entry| entry.runs_on_this_engine() || store.get(&entry.id).is_some())
             .map(|entry| BrowseEntry {
                 missing_capabilities: entry.missing_capabilities(&self.options.host_capabilities),
                 installed: store.get(&entry.id).is_some(),

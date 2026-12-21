@@ -266,6 +266,12 @@ pub enum FfiRegistryError {
     /// not installed.
     #[error("skill failed verification: {message}")]
     Integrity { message: String },
+
+    /// The skill's `engine` range doesn't include this engine, so it wasn't
+    /// downloaded. The UI should say a newer Ari is needed, not blame the
+    /// connection or the skill.
+    #[error("skill {id} needs engine {range}, which leaves this one out")]
+    UnsupportedEngine { id: String, range: String },
 }
 
 impl From<SkillRegistryError> for FfiRegistryError {
@@ -282,6 +288,7 @@ impl From<SkillRegistryError> for FfiRegistryError {
             SkillRegistryError::BadStatus { status } => Self::BadStatus { status },
             SkillRegistryError::TooLarge { limit_bytes } => Self::TooLarge { limit_bytes },
             SkillRegistryError::Integrity { message } => Self::Integrity { message },
+            SkillRegistryError::UnsupportedEngine { id, range } => Self::UnsupportedEngine { id, range },
         }
     }
 }

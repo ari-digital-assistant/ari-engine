@@ -39,7 +39,7 @@ struct Candidate {
 
 /// The suggestible skills in one registry index: regular skills (never
 /// assistants) that list suggest phrases in some language, and that the host
-/// could run once installed.
+/// and this engine could run once installed.
 pub struct SkillSuggester {
     candidates: Vec<Candidate>,
 }
@@ -51,6 +51,7 @@ impl SkillSuggester {
             .iter()
             .filter(|e| e.skill_type == "skill")
             .filter(|e| e.missing_capabilities(host).is_empty())
+            .filter(|e| e.runs_on_this_engine())
             .filter_map(candidate)
             .collect();
         SkillSuggester { candidates }
@@ -299,6 +300,19 @@ mod tests {
         let laptop = HostCapabilities::pure_frontend().without(Capability::SendMessage);
         assert!(SkillSuggester::from_index(&index, &laptop).is_empty());
         assert_eq!(SkillSuggester::from_index(&index, &HostCapabilities::all()).len(), 1);
+    }
+
+    #[test]
+    fn a_skill_this_engine_cannot_run_is_never_suggested() {
+        let music = |engine: &str| {
+            format!(
+                r#"{{"id": "dev.heyari.music", "version": "0.3.2", "name": "music", "description": "",
+                     "engine": "{engine}", "bundle": "b", "signature": "s", "sha256": "h",
+                     "suggest": {{"en": ["play some music"]}}}}"#
+            )
+        };
+        assert!(suggester(&music(">=999.0")).is_empty());
+        assert_eq!(suggester(&music(">=0.3")).len(), 1);
     }
 
     #[test]
