@@ -12,6 +12,7 @@
 pub mod cloud_stt;
 pub mod contrib;
 pub mod detector;
+pub mod echo;
 pub mod endpoint;
 pub mod espeak;
 pub mod false_wake;

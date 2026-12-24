@@ -6,6 +6,7 @@
 //! The frontend opens the microphone, keeps the settings and acts on a wake;
 //! this decides what counts as one.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -13,6 +14,7 @@ use std::time::Instant;
 
 use crate::detector::{SILERO_VAD_FILE, WakeDetector};
 use crate::cloud_stt::CloudSttService;
+use crate::echo::EchoCanceller;
 use crate::ring::{AudioRing, RING_CAPACITY_SAMPLES};
 use crate::speech_check::{SPEECH_CHECK_BUFFER_SAMPLES, SPEECH_CHECK_TAIL_SAMPLES, SpeechCheckPacing, SpeechGate};
 use crate::session::runner::{EngineSlot, SessionRunner};
@@ -124,6 +126,9 @@ pub struct VoicePipeline {
     host: Arc<dyn VoiceHost>,
     wake_log: Arc<WakeLog>,
     capture: Mutex<Capture>,
+    /// Built the first time the frontend says what Ari is playing: one with
+    /// an echo canceller of its own never does.
+    echo: Mutex<Option<EchoCanceller>>,
     paused: AtomicBool,
     last_detection_at: AtomicI64,
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
@@ -168,6 +173,7 @@ impl VoicePipeline {
             host,
             wake_log,
             capture: Mutex::new(Capture { ring: AudioRing::new(RING_CAPACITY_SAMPLES), wake: None, feed: None }),
+            echo: Mutex::new(None),
             paused: AtomicBool::new(false),
             last_detection_at: AtomicI64::new(i64::MIN / 2),
             clock,
@@ -347,11 +353,30 @@ impl VoicePipeline {
 
     /// One chunk of 16 kHz mono audio from the microphone.
     pub fn push_audio(&self, samples: &[i16]) {
+        let now = self.now();
+        let cleaned = match self.echo().as_mut() {
+            Some(echo) => echo.heard(samples, now),
+            None => Cow::Borrowed(samples),
+        };
         // The host hears about a wake once the capture state is let go, so it
         // can call back in without waiting on itself.
-        if !samples.is_empty() && self.detect(samples) {
+        if !cleaned.is_empty() && self.detect(&cleaned) {
             self.host.wake_detected();
         }
+    }
+
+    /// One chunk of Ari's own voice, 16 kHz mono, as it goes out of the
+    /// speakers, so the microphone's audio is cleaned of it. For a frontend
+    /// with no echo canceller to listen through. Call it as the sound plays,
+    /// not as it's made: the canceller only lines the two up across the
+    /// short delay from speaker to microphone.
+    pub fn push_playback(&self, samples: &[i16]) {
+        let now = self.now();
+        self.echo().get_or_insert_with(EchoCanceller::default).played(samples, now);
+    }
+
+    fn echo(&self) -> MutexGuard<'_, Option<EchoCanceller>> {
+        self.echo.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Fills the ring and runs the wake word over `samples`: true for a wake.

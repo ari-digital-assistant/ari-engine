@@ -13,7 +13,10 @@ way: the microphone and its source, the overlay and all UI, speech output,
 running action envelopes (cards, alerts, intents), the conversation log,
 settings storage, model downloads, and user-facing strings. A frontend
 without a platform voice (the desktop) speaks with the engine's Piper voices
-(`ari_voice::tts`), and plays what they make itself.
+(`ari_voice::tts`), and plays what they make itself. One without an echo
+canceller to listen through hands the engine what it plays
+(`VoicePipeline::push_playback`), and the engine takes it out of the
+microphone's audio (`ari_voice::echo`).
 
 A frontend implements two callback interfaces in `ari-ffi`: `FfiVoiceHost`
 (model files, wakes, locale, the cloud service, logs) and `FfiSessionHost` (the

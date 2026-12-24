@@ -216,3 +216,32 @@ fn a_feed_starts_with_the_preroll_in_100_ms_slices_then_live_audio() {
     assert!(!run.pipeline.is_armed());
     assert_eq!(audio[48_000 + 1_440 - 16_000..48_000 + 1_440], run.pipeline.peek_recent(1.0)[..]);
 }
+
+/// What the microphone hears of `voice` out of the speakers: 40 ms later, at
+/// half the level.
+fn through_the_room(voice: &[i16]) -> Vec<i16> {
+    let delay = 640;
+    (0..voice.len()).map(|n| if n >= delay { voice[n - delay] / 2 } else { 0 }).collect()
+}
+
+#[test]
+fn ari_saying_hey_ari_out_loud_wakes_it_only_when_it_isnt_told_what_it_plays() {
+    let voice = wav("oww_parity.wav");
+    let heard = through_the_room(&voice);
+    let push = |run: &Run, told: bool| {
+        for (played, read) in voice.chunks(READ).zip(heard.chunks(READ)) {
+            run.clock.fetch_add(READ_MS, Ordering::Relaxed);
+            if told {
+                run.pipeline.push_playback(played);
+            }
+            run.pipeline.push_audio(read);
+        }
+    };
+
+    let untold = run(Host::default(), false);
+    push(&untold, false);
+    let told = run(Host::default(), false);
+    push(&told, true);
+    assert!(untold.wakes() >= 2, "{} wakes", untold.wakes());
+    assert_eq!(0, told.wakes());
+}

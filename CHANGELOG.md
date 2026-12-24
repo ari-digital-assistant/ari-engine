@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ari_voice::echo`: Ari's own voice taken out of what the microphone hears, for a
+  frontend with no echo canceller to listen through, so the user can talk over Ari and
+  Ari doesn't wake itself. WebRTC's AEC3, through the pure-Rust `sonora` crate. The
+  frontend hands `VoicePipeline::push_playback` what Ari plays as it plays; the
+  microphone is cleaned only from then until a second after, so a frontend that never
+  calls it is unchanged.
 - `ari_core::model_memory`: whether an on-device model fits a device's memory, the size
   it was sold with, and which model to recommend, for phones (Android's figures, moved
   from `PhoneMemory.kt`) and computers. Through ari-ffi as `phone_memory_gb`,
