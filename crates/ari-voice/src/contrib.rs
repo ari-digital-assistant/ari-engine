@@ -16,7 +16,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::blocking::Client;
@@ -531,21 +530,8 @@ fn refusal_reason(body: &str) -> String {
         .unwrap_or_else(|| "the contribution was refused".to_string())
 }
 
-/// A client trusting the bundled webpki-roots CA set, as every other reqwest
-/// client in the engine does: reqwest's own `rustls` setup needs JNI
-/// initialisation on Android before its first handshake (`cloud_stt` and
-/// `ari-skill-loader`'s `tls.rs` have the full story). The `ring` provider is
-/// pinned because two providers are linked into the binary and rustls refuses
-/// to pick between them.
 fn http_client() -> Result<Client, CallError> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .expect("rustls ring provider supports TLS 1.2 + 1.3")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Client::builder().use_preconfigured_tls(tls).connect_timeout(CONNECT_TIMEOUT).build().map_err(failed)
+    crate::https::builder().connect_timeout(CONNECT_TIMEOUT).build().map_err(failed)
 }
 
 fn json_string(s: &str) -> String {
@@ -565,11 +551,10 @@ fn file_len(path: &Path) -> u64 {
 mod tests {
     use super::*;
     use crate::session::captures::clip_stem;
+    use crate::test_server::Server;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
-    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
-    use std::thread;
 
     const ID: &str = "8b1d4e70-9c2a-4f31-8e55-0d6a7b9c1e23";
 
@@ -1109,80 +1094,6 @@ mod tests {
     }
 
     // Against a server on localhost.
-
-    #[derive(Debug)]
-    struct Request {
-        head: String,
-        body: Vec<u8>,
-    }
-
-    fn header(head: &str, name: &str) -> Option<String> {
-        head.lines().find_map(|l| {
-            let (key, value) = l.split_once(':')?;
-            key.eq_ignore_ascii_case(name).then(|| value.trim().to_string())
-        })
-    }
-
-    impl Request {
-        fn line(&self) -> &str {
-            self.head.lines().next().unwrap_or("")
-        }
-
-        fn header(&self, name: &str) -> Option<String> {
-            header(&self.head, name)
-        }
-
-        fn json(&self) -> Value {
-            serde_json::from_slice(&self.body).unwrap()
-        }
-    }
-
-    struct Server {
-        listener: TcpListener,
-    }
-
-    impl Server {
-        fn new() -> Self {
-            Self { listener: TcpListener::bind("127.0.0.1:0").unwrap() }
-        }
-
-        fn url(&self, path: &str) -> String {
-            format!("http://{}{path}", self.listener.local_addr().unwrap())
-        }
-
-        /// Answers one request per reply, in turn, and hands back the
-        /// requests as they arrived.
-        fn answer(self, replies: Vec<(&'static str, String)>) -> thread::JoinHandle<Vec<Request>> {
-            thread::spawn(move || {
-                replies
-                    .into_iter()
-                    .map(|(status, reply)| {
-                        let (mut stream, _) = self.listener.accept().unwrap();
-                        let mut reader = BufReader::new(stream.try_clone().unwrap());
-                        let mut head = String::new();
-                        loop {
-                            let mut line = String::new();
-                            reader.read_line(&mut line).unwrap();
-                            if line == "\r\n" {
-                                break;
-                            }
-                            head.push_str(&line);
-                        }
-                        let length: usize = header(&head, "content-length").map_or(0, |v| v.parse().unwrap());
-                        let mut body = vec![0; length];
-                        reader.read_exact(&mut body).unwrap();
-                        write!(
-                            stream,
-                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                            reply.len()
-                        )
-                        .unwrap();
-                        Request { head, body }
-                    })
-                    .collect()
-            })
-        }
-    }
 
     /// A mint reply offering a PUT on `server` for each of `names`.
     fn offer(server: &Server, names: &[&str]) -> String {

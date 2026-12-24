@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ari_voice::bug_report`: bug reports, moved from Android's `bugreport/` so every Ari
+  files them the same way. What a report carries and how it goes on the wire (now with
+  a `platform`, and the computer's system as `device.os`), what the form offers to
+  attach and its ticks, the log scrubber, staging and the recordings zip, the three
+  calls that file a report, withdrawing one, and the list of filed reports with the
+  reply check. `ari_voice::content_report` sends a report about an answer or a skill.
+  Through ari-ffi as the `bug_report_*`, `filed_report_*`, `filed_reports_*` and
+  `content_report_send` functions. A withdrawal that can't reach the server now says so
+  instead of failing outright.
 - `ari_voice::echo`: Ari's own voice taken out of what the microphone hears, for a
   frontend with no echo canceller to listen through, so the user can talk over Ari and
   Ari doesn't wake itself. WebRTC's AEC3, through the pure-Rust `sonora` crate. The

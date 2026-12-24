@@ -7,6 +7,7 @@ license = "MIT"
 
 [dependencies]
 chrono = { workspace = true }
+crc32fast = "1.5.0"
 ari-native = { path = "../ari-native" }
 regex = "1.12.3"
 reqwest = { version = "0.13.2", default-features = false, features = ["blocking", "rustls"] }

@@ -9,13 +9,16 @@
 //! No UniFFI here. A Rust frontend links this crate directly; `ari-ffi`
 //! wraps it for Kotlin.
 
+pub mod bug_report;
 pub mod cloud_stt;
+pub mod content_report;
 pub mod contrib;
 pub mod detector;
 pub mod echo;
 pub mod endpoint;
 pub mod espeak;
 pub mod false_wake;
+mod https;
 pub mod ladder;
 pub mod native;
 pub mod pipeline;
@@ -25,6 +28,8 @@ pub mod sherpa;
 pub mod speech_check;
 pub mod stt;
 pub mod stt_models;
+#[cfg(test)]
+mod test_server;
 pub mod tts;
 pub mod tts_voices;
 pub mod tuning;

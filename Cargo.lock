@@ -228,6 +228,7 @@ version = "0.1.0"
 dependencies = [
  "ari-native",
  "chrono",
+ "crc32fast",
  "regex",
  "reqwest",
  "rustls",

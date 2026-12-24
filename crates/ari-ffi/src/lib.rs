@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 mod assistant_registry;
+mod bug_report;
 mod contrib;
 mod devices;
 mod envelope;
