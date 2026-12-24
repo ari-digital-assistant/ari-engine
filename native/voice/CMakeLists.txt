@@ -69,7 +69,7 @@ FetchContent_Declare(
 )
 
 # ONNX Runtime's C API headers, for the openWakeWord engine. Headers only: the
-# runtime is the libonnxruntime.so in sherpa-onnx's AAR (app/libs), loaded when
+# runtime is the libonnxruntime.so in sherpa-onnx's AAR, loaded when
 # the engine starts, so these must be no newer than that one (1.28.2 in
 # sherpa-onnx 2.0.1).
 #
