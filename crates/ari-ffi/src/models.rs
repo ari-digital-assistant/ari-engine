@@ -1,11 +1,13 @@
-//! [`ari_voice::stt_models`], [`ari_core::llm_models`] and
-//! [`ari_core::model_manifest`] across the UniFFI boundary: the speech-to-text
-//! models on offer, which serves which language, the on-device assistant's
-//! models, and the manifests models are downloaded by.
+//! [`ari_voice::stt_models`], [`ari_core::llm_models`],
+//! [`ari_core::model_manifest`] and [`ari_core::model_updates`] across the
+//! UniFFI boundary: the speech-to-text models on offer, which serves which
+//! language, the on-device assistant's models, the manifests models are
+//! downloaded by, and which of them are updates.
 
 use ari_core::llm_models::{self, LlmModel};
 use ari_core::model_manifest::{ManifestFile, ModelManifest};
 use ari_core::model_memory::{MemoryFit, PHONE};
+use ari_core::model_updates;
 use ari_voice::stt_models::{self, SttModel};
 use thiserror::Error;
 
@@ -187,6 +189,47 @@ pub fn parse_model_manifest(json: String) -> Result<FfiModelManifest, FfiManifes
     })
 }
 
+/// A file of an installed model, as its record lists it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiInstalledFile {
+    pub name: String,
+    pub sha256: String,
+}
+
+/// The record to keep beside a model installed at `version`
+/// ([`ari_core::model_updates::record`]).
+#[uniffi::export]
+pub fn installed_model_record(version: String, files: Vec<FfiInstalledFile>) -> String {
+    model_updates::record(&version, files.iter().map(|f| (f.name.as_str(), f.sha256.as_str())))
+}
+
+/// The version a model's record says is installed, `unknown` without one.
+#[uniffi::export]
+pub fn installed_model_version(record: Option<String>) -> String {
+    model_updates::installed_version(record.as_deref())
+}
+
+/// Whether a manifest at `available` is an update for a model at `installed`,
+/// unless the user skipped it.
+#[uniffi::export]
+pub fn is_model_update(available: String, installed: String, skipped: Option<String>) -> bool {
+    model_updates::is_update(&available, &installed, skipped.as_deref())
+}
+
+/// An update waiting: a model's or a skill's id, and the version on offer.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPendingUpdate {
+    pub id: String,
+    pub available_version: String,
+}
+
+/// The updates waiting as one key, the same in any order, to remember which
+/// the user has been told about ([`ari_core::model_updates::pending_key`]).
+#[uniffi::export]
+pub fn pending_updates_key(pending: Vec<FfiPendingUpdate>) -> String {
+    model_updates::pending_key(pending.iter().map(|p| (p.id.as_str(), p.available_version.as_str())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +268,18 @@ mod tests {
         assert_eq!(manifest.files[0].name, "a.onnx");
         assert_eq!(manifest.files[0].size_bytes, 5);
         assert!(matches!(parse_model_manifest("{}".into()), Err(FfiManifestError::Invalid { .. })));
+    }
+
+    #[test]
+    fn an_installed_model_s_record_and_updates_cross() {
+        let files = vec![FfiInstalledFile { name: "tokens.txt".into(), sha256: "bb".into() }];
+        let record = installed_model_record("1".into(), files);
+        assert_eq!(installed_model_version(Some(record)), "1");
+        assert_eq!(installed_model_version(None), "unknown");
+        assert!(is_model_update("2".into(), "1".into(), None));
+        assert!(!is_model_update("2".into(), "1".into(), Some("2".into())));
+        let pending = |id: &str| FfiPendingUpdate { id: id.into(), available_version: "2".into() };
+        assert_eq!(pending_updates_key(vec![pending("b"), pending("a")]), "a@2,b@2");
     }
 }
 

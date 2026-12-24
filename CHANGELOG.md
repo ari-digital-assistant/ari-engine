@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ari_core::model_updates`: which version of a downloaded model is installed, whether a
+  manifest offers an update (not a version the user skipped), and a key for the updates
+  waiting, so a frontend mentions the same ones only once. Moved from Android's
+  `InstalledModelMetadata.kt`, `ModelUpdateChecker.kt` and `UpdatesRepository.kt`. Through
+  ari-ffi as `installed_model_record`, `installed_model_version`, `is_model_update` and
+  `pending_updates_key`.
 - `ari_voice::bug_report`: bug reports, moved from Android's `bugreport/` so every Ari
   files them the same way. What a report carries and how it goes on the wire (now with
   a `platform`, and the computer's system as `device.os`), what the form offers to
