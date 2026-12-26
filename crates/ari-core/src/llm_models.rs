@@ -54,15 +54,17 @@ pub struct LlmModel {
 pub const SMALL: LlmModel = LlmModel {
     id: "gemma3-1b-q4",
     tier: "small",
-    total_bytes: 1_073_765_694,
-    installed_bytes: 2_082_181_310,
+    total_bytes: 1_073_765_715,
+    installed_bytes: 2_082_181_331,
     runtime_bytes: 1_745_000_000,
     // The 8-bit build: Google's 4-bit .litertlm of the same model got 20 of
     // 38 answers right against this one's 31 (ari-android#52).
     file_name: "Gemma3-1B-IT_multi-prefill-seq_q8_ekv2048.task",
     // Hugging Face holds it behind Gemma's licence prompt, so the fallback is
-    // Ari's mirror of the same bytes.
-    download_url: "https://heyari.dev/models/llm/e79a6c3fc0fd109f3b2697e7ae0905fcfded68640656d0433ca6276dc8d1b734/Gemma3-1B-IT_multi-prefill-seq_q8_ekv2048.task",
+    // Ari's copy, whose settings ari-tools' `publish_manifest.py` replaced:
+    // LiteRT-LM built from its public source, as in the F-Droid app, can't
+    // read the ones in Google's file.
+    download_url: "https://heyari.dev/models/llm/6105fdaa276373bc50490e3b39707a0b1604c43013de4da29feab729d5fbaafc/Gemma3-1B-IT_multi-prefill-seq_q8_ekv2048.task",
     manifest_url: "https://github.com/ari-digital-assistant/ari-tools/releases/download/llm-small-litert-latest/manifest.json",
     speed: 5,
     accuracy: 3,

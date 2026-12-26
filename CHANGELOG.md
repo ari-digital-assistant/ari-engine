@@ -406,6 +406,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The small on-device model (Gemma 3 1B) loads in a LiteRT-LM built from its public source,
+  such as the F-Droid app's, which can't read the settings in Google's file. The fallback
+  download is now Ari's copy with those settings replaced, as the manifest's is. The model
+  and its answers are the same.
 - A skill whose `engine` range leaves this engine out is no longer offered as an update,
   listed in Browse unless it is installed, or suggested, and installing it fails with
   `UnsupportedEngine` before anything is downloaded
