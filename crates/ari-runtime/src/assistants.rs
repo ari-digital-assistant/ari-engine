@@ -199,6 +199,13 @@ impl AssistantRegistry {
         needs_key(&self.get_assistant_config(id))
     }
 
+    /// Whether the active assistant can answer now, as [`Self::apply_to`] last
+    /// handed it to `runtime`'s engine: it has the key or the model it needs.
+    /// A frontend says Ari can chat only while this is true.
+    pub fn can_answer(&self, runtime: &Runtime) -> bool {
+        self.active_assistant().is_some_and(|id| !self.needs_key(&id)) && runtime.engine().has_assistant()
+    }
+
     /// Rescan the skill store for community assistants, after an install,
     /// update or uninstall.
     pub fn reload_community_assistants(&self) {
@@ -307,5 +314,71 @@ mod tests {
         assert_eq!(config[0].current_value.as_deref(), Some("medium"));
         assert_eq!(config[0].options.len(), 3);
         assert!(registry.get_assistant_config("nobody.here").is_empty());
+    }
+
+    const CHATGPT_SKILL_MD: &str = r#"---
+name: chatgpt
+description: A test assistant
+metadata:
+  ari:
+    id: dev.heyari.assistant.chatgpt
+    version: "1.0.0"
+    type: assistant
+    engine: ">=0.3"
+    languages: [en]
+    settings:
+      - key: api_key
+        label: API Key
+        type: secret
+        required: true
+    assistant:
+      provider: api
+      privacy: cloud
+      api:
+        endpoint: https://api.openai.com/v1/chat/completions
+        auth: bearer
+        auth_config_key: api_key
+        default_model: test-model
+        system_prompt: You are Ari.
+        response_path: "choices[0].message.content"
+---
+A test assistant.
+"#;
+
+    #[test]
+    fn a_cloud_assistant_can_answer_once_it_is_chosen_and_has_its_key() {
+        let dir = std::env::temp_dir().join(format!("ari-runtime-can-answer-cloud-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("chatgpt")).unwrap();
+        std::fs::write(dir.join("chatgpt/SKILL.md"), CHATGPT_SKILL_MD).unwrap();
+        let registry = AssistantRegistry::new(dir.clone(), LoadOptions::default(), Arc::new(SettingsStore::new()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runtime = Runtime::new(crate::Providers::default());
+        let id = "dev.heyari.assistant.chatgpt";
+        registry.settings.set(id, "api_key", "test-key");
+        registry.apply_to(&runtime);
+        assert!(!registry.can_answer(&runtime), "installed but not chosen");
+        registry.set_active_assistant(Some(id.into()));
+        registry.apply_to(&runtime);
+        assert!(registry.can_answer(&runtime));
+        registry.settings.remove(id, "api_key");
+        assert!(!registry.can_answer(&runtime), "its key is gone");
+    }
+
+    #[cfg(feature = "llm")]
+    #[test]
+    fn the_built_in_assistant_can_answer_once_its_model_is_there() {
+        let registry = empty_registry();
+        let runtime = Runtime::new(crate::Providers::default());
+        registry.set_active_assistant(Some("dev.heyari.assistant.local".into()));
+        registry.settings.set("dev.heyari.assistant.local", "model_tier", "small");
+        registry.apply_to(&runtime);
+        assert!(!registry.can_answer(&runtime), "the model is still downloading");
+        let model = std::env::temp_dir().join(format!("ari-runtime-can-answer-{}.task", std::process::id()));
+        std::fs::write(&model, b"").unwrap();
+        assert!(runtime.load_llm_model(&model, false));
+        let _ = std::fs::remove_file(&model);
+        assert!(registry.can_answer(&runtime));
+        runtime.engine().set_llm_none();
+        assert!(!registry.can_answer(&runtime), "the model was deleted");
     }
 }

@@ -190,6 +190,14 @@ impl AssistantRegistry {
         self.inner.needs_key(&id)
     }
 
+    /// Whether the active assistant can answer now: it has the key or the
+    /// model it needs. The empty conversation says Ari can chat only while
+    /// this is true. It waits for any answer in progress, so don't call it
+    /// on the main thread.
+    pub fn can_answer(&self, engine: &crate::AriEngine) -> bool {
+        self.inner.can_answer(&engine.runtime)
+    }
+
     /// Set a config value for an assistant skill. Equivalent to calling
     /// [`SkillSettingsStore::set_value`] directly — kept on this struct
     /// so the existing assistant settings UI doesn't need rewiring just

@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `AssistantRegistry::can_answer`: whether the active assistant can answer now, with the key
+  or the model it needs, so the empty conversation only says Ari can chat when it can
+  ([F-Droid review](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/64021)).
 - `ari_core::model_updates`: which version of a downloaded model is installed, whether a
   manifest offers an update (not a version the user skipped), and a key for the updates
   waiting, so a frontend mentions the same ones only once. Moved from Android's

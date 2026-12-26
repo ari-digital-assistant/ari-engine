@@ -1432,6 +1432,17 @@ impl Engine {
         self.active_assistant = assistant;
     }
 
+    /// Whether an assistant is there to answer what no skill does: a cloud
+    /// one, or the on-device one with its model set.
+    pub fn has_assistant(&self) -> bool {
+        match &self.active_assistant {
+            #[cfg(feature = "llm")]
+            Some(ActiveAssistant::Builtin { .. }) => self.llm.is_some(),
+            Some(ActiveAssistant::Api { .. }) => true,
+            None => false,
+        }
+    }
+
     /// Replace the list of name-addressable assistants. Pushed by the
     /// FFI registry on every install/uninstall and on every active-
     /// assistant change. An empty list disables "ask <alias> ..."
