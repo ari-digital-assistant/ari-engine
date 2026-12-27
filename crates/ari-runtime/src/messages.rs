@@ -1,11 +1,13 @@
 //! A skill's message on a computer, which can't text and has none of the
 //! messaging apps: a paired phone sends it, on `ari-devices`' [`Network`],
-//! the same for every frontend.
+//! the same for every frontend. Email is the exception, as a computer has a
+//! mail app of its own.
 
 use ari_core::envelope::MessageAction;
 use ari_devices::contacts::{ContactsError, Person};
 use ari_devices::sending::{Draft, DraftOutcome, SendError};
 use ari_devices::{DeviceId, Kind, Network};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 use crate::contacts::phones;
 
@@ -21,16 +23,30 @@ pub enum Delivery {
     OutOfTouch { phone: String },
     /// It takes a phone, and none is paired.
     NoPhone,
-    /// Email: a computer writes its own.
-    NotByPhone,
+}
+
+/// What a link has to spell out.
+const IN_LINK: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+
+/// The same for an address, but for its @: mail apps differ on "%40".
+const IN_ADDRESS: &AsciiSet = &IN_LINK.remove(b'@');
+
+/// The `mailto:` link that opens `message` in the computer's mail app, ready
+/// to send, or `None` if it isn't an email and is [`send`]'s to deal with.
+pub fn email_link(message: &MessageAction) -> Option<String> {
+    if message.service.as_deref() != Some("email") {
+        return None;
+    }
+    let address = message.recipient_id.as_deref().unwrap_or_default();
+    let address = utf8_percent_encode(address, IN_ADDRESS);
+    // A line break in a `mailto:` link is a carriage return and a line feed.
+    let text = message.text.replace("\r\n", "\n").replace('\n', "\r\n");
+    Some(format!("mailto:{address}?body={}", utf8_percent_encode(&text, IN_LINK)))
 }
 
 /// Send `message` through a paired phone. Blocks until the phone says what
 /// came of it, or too long has passed.
 pub fn send(network: &Network, message: &MessageAction) -> Delivery {
-    if message.service.as_deref() == Some("email") {
-        return Delivery::NotByPhone;
-    }
     let Some((id, phone)) = phone_for(network, message) else {
         let phone = network.device(|device| {
             let mut paired = device.paired().into_iter();
@@ -176,8 +192,20 @@ mod tests {
     }
 
     #[test]
-    fn email_isn_t_the_phone_s_to_send() {
-        let (laptop, _phone) = in_touch();
-        assert_eq!(send(&laptop, &message("email")), Delivery::NotByPhone);
+    fn an_email_is_a_link_for_the_mail_app() {
+        let email = MessageAction {
+            text: "Più tardi? 50% & rising\nGail".into(),
+            recipient_id: Some("gail+ari@example.com".into()),
+            ..message("email")
+        };
+        assert_eq!(
+            email_link(&email).as_deref(),
+            Some(
+                "mailto:gail%2Bari@example.com?body=Pi%C3%B9%20tardi%3F%2050%25%20%26%20rising%0D%0AGail"
+            )
+        );
+        let unaddressed = MessageAction { recipient_id: None, ..message("email") };
+        assert_eq!(email_link(&unaddressed).as_deref(), Some("mailto:?body=On%20my%20way"));
+        assert_eq!(email_link(&message("sms")), None);
     }
 }
