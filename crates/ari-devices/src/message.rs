@@ -8,6 +8,7 @@ use crate::bytes::key;
 use crate::contacts::Person;
 use crate::device::Member;
 use crate::handoff::Exchange;
+use crate::sending::{Draft, DraftOutcome};
 use crate::standby::Item;
 use crate::vote::Claim;
 
@@ -87,6 +88,16 @@ pub enum Message {
     People {
         id: u64,
         people: Option<Vec<Person>>,
+    },
+    /// A computer asking the receiving phone to send `draft`. The phone
+    /// answers [`Message::DraftOutcome`] with the same `id`.
+    SendDraft {
+        id: u64,
+        draft: Draft,
+    },
+    DraftOutcome {
+        id: u64,
+        outcome: DraftOutcome,
     },
     /// A message from a later Ari that this one doesn't know: passed over,
     /// rather than ending the session. Never sent.

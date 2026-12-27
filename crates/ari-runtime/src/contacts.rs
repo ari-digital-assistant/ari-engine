@@ -82,7 +82,7 @@ impl PairedContacts {
 }
 
 /// The paired phones in touch.
-fn phones(network: &Network) -> Vec<DeviceId> {
+pub(crate) fn phones(network: &Network) -> Vec<DeviceId> {
     let connected = network.connected();
     network.device(|device| {
         device

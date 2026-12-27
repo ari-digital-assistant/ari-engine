@@ -570,6 +570,8 @@ impl Device {
             | Message::Cancel { .. }
             | Message::FindPeople { .. }
             | Message::People { .. }
+            | Message::SendDraft { .. }
+            | Message::DraftOutcome { .. }
             | Message::Unknown => Ok(false),
         }
     }

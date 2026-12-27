@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Messages through the paired phone: `ari_runtime::messages::send` has a phone in touch send
+  a skill's message, or open it there in the right app, and says what came of it. Of several
+  phones, the one whose contacts have the person sends it. A phone answers through
+  `FfiDevicesHost::send_message`.
 - Contacts between paired devices: a computer asks its phone who goes by a name the user
   said, and hears how each can be reached. The phone answers from the address book its
   skills use, only while Ari may read it, and never with the whole list. A phone answers

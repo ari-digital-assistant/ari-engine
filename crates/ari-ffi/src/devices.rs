@@ -5,8 +5,11 @@
 use std::sync::Arc;
 
 use ari_devices::handoff::Exchange;
+use ari_devices::sending::{Draft, DraftOutcome};
 use ari_devices::standby::{Item, ItemKind};
 use ari_devices::{Device, Error, Host, Invite, Kind, Member, Network};
+
+use crate::envelope::FfiMessageAction;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiDeviceKind {
@@ -90,6 +93,48 @@ impl From<&Item> for FfiStandbyItem {
     }
 }
 
+impl From<&Draft> for FfiMessageAction {
+    fn from(draft: &Draft) -> Self {
+        Self {
+            text: draft.text.clone(),
+            service: draft.service.clone(),
+            recipient_id: draft.recipient_id.clone(),
+            recipient_label: draft.recipient_label.clone(),
+            delivery: draft.delivery.clone(),
+        }
+    }
+}
+
+/// What this phone did with a message a computer asked it to send. `app` is
+/// an app here, by name.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDraftOutcome {
+    /// It went, with nobody touching the phone.
+    Sent,
+    /// It's written in their chat, open here: the user presses send.
+    Ready { app: String },
+    /// It's open here, for the user to pick who it's for, or the app too
+    /// when there's none.
+    Pick { app: Option<String> },
+    /// The phone isn't in use, so a notification opens it.
+    Waiting,
+    NotInstalled { app: String },
+    Failed,
+}
+
+impl From<FfiDraftOutcome> for DraftOutcome {
+    fn from(outcome: FfiDraftOutcome) -> Self {
+        match outcome {
+            FfiDraftOutcome::Sent => Self::Sent,
+            FfiDraftOutcome::Ready { app } => Self::Ready { app },
+            FfiDraftOutcome::Pick { app } => Self::Pick { app },
+            FfiDraftOutcome::Waiting => Self::Waiting,
+            FfiDraftOutcome::NotInstalled { app } => Self::NotInstalled { app },
+            FfiDraftOutcome::Failed => Self::Failed,
+        }
+    }
+}
+
 /// Why pairing or removing didn't happen, for the user to be told.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FfiDevicesError {
@@ -150,6 +195,11 @@ pub trait FfiDevicesHost: Send + Sync {
     /// engine already follows up on them. `from` hears it arrived once this
     /// returns.
     fn handed_off(&self, from: FfiPairedDevice, exchanges: Vec<FfiExchange>);
+    /// Computer `from` asks for `message`, which the user has said yes to if
+    /// it needed asking: send it, or leave it ready for them to. What came
+    /// of it, within 10 seconds, for the computer to say. Called on a thread
+    /// of its own.
+    fn send_message(&self, from: FfiPairedDevice, message: FfiMessageAction) -> FfiDraftOutcome;
     /// This phone holds alarms and timers on standby: wake by `at`, in
     /// milliseconds since 1970, with an exact alarm, and call
     /// [`FfiDevices::check_standby`]. None: cancel the wake.
@@ -212,6 +262,10 @@ impl Host for ForeignDevicesHost {
             })
             .collect();
         self.0.handed_off(from.into(), exchanges);
+    }
+
+    fn send_draft(&self, from: &Member, draft: &Draft) -> DraftOutcome {
+        self.0.send_message(from.into(), draft.into()).into()
     }
 
     fn standby_wake(&self, at: Option<i64>) {
@@ -376,6 +430,10 @@ mod tests {
         fn bluetooth_close(&self, _: u64) {}
 
         fn handed_off(&self, _: FfiPairedDevice, _: Vec<FfiExchange>) {}
+
+        fn send_message(&self, _: FfiPairedDevice, _: FfiMessageAction) -> FfiDraftOutcome {
+            FfiDraftOutcome::Failed
+        }
 
         fn standby_wake(&self, _: Option<i64>) {}
 

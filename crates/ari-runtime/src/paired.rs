@@ -1,11 +1,12 @@
 //! Paired devices for the tests: networks on this computer, with no DNS-SD.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use ari_devices::{Device, Host, Kind, Network};
+use ari_devices::sending::{Draft, DraftOutcome};
+use ari_devices::{Device, Host, Kind, Member, Network};
 
 struct Quiet;
 
@@ -15,9 +16,27 @@ impl Host for Quiet {
     fn log(&self, _: &str) {}
 }
 
+/// A phone that sends every message it's asked to, and which they were.
+#[derive(Default)]
+pub struct Sent(pub Mutex<Vec<Draft>>);
+
+impl Host for Sent {
+    fn keep(&self, _: &str) {}
+    fn changed(&self) {}
+    fn log(&self, _: &str) {}
+    fn send_draft(&self, _: &Member, draft: &Draft) -> DraftOutcome {
+        self.0.lock().unwrap().push(draft.clone());
+        DraftOutcome::Sent
+    }
+}
+
 pub fn network(name: &str, kind: Kind) -> Arc<Network> {
+    network_with(name, kind, Arc::new(Quiet))
+}
+
+pub fn network_with(name: &str, kind: Kind, host: Arc<dyn Host>) -> Arc<Network> {
     let device = Device::new(name, kind).unwrap();
-    Arc::new(Network::start(device, Arc::new(Quiet), false).unwrap())
+    Arc::new(Network::start(device, host, false).unwrap())
 }
 
 /// Pair `phone` by the code `laptop` shows, and wait for them to be in touch.

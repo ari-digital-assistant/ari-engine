@@ -23,6 +23,7 @@ use ari_voice::session::{AnswerSink, EngineReply, ReplyFlags, TurnEngine};
 pub mod assistants;
 pub mod contacts;
 pub mod handoff;
+pub mod messages;
 #[cfg(test)]
 mod paired;
 pub mod settings;

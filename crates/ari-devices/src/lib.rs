@@ -14,6 +14,7 @@ mod invite;
 mod link;
 mod message;
 mod net;
+pub mod sending;
 mod session;
 mod shortcode;
 pub mod standby;

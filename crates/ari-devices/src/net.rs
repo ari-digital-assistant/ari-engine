@@ -36,6 +36,7 @@ use crate::contacts::{ContactsError, Person};
 use crate::device::INVITE_MS;
 use crate::handoff::{Exchange, HandoffError};
 use crate::link::{Incoming, Link, Wire};
+use crate::sending::{Draft, DraftOutcome, SendError};
 use crate::standby::{self, Due, Item, ItemKind, Moved, Ringer};
 use crate::vote::{Ballot, Claim, Claims};
 use crate::{
@@ -76,6 +77,9 @@ const HANDOFF_WAIT: Duration = Duration::from_secs(10);
 /// How long a phone gets to look someone up: the user is waiting on it, and
 /// a phone with an older Ari never answers.
 const PEOPLE_WAIT: Duration = Duration::from_secs(5);
+/// How long a phone gets to send a message: it waits up to 5 seconds itself
+/// to hear whether the network took a text.
+const SEND_WAIT: Duration = Duration::from_secs(15);
 /// How long a phone waits for its computer to answer a check, and a computer
 /// for its phone to take over an item it asked it to ring.
 const STANDBY_WAIT: Duration = Duration::from_secs(10);
@@ -142,6 +146,12 @@ pub trait Host: Send + Sync {
     /// Member `from` handed this device the conversation `exchanges`, oldest
     /// first: show it. The member hears it arrived once this returns.
     fn handed_off(&self, _from: &Member, _exchanges: &[Exchange]) {}
+    /// On a phone, computer `from` asks for `draft` to be sent: send it, or
+    /// leave it ready for the user to. What came of it, which the computer
+    /// says to the user.
+    fn send_draft(&self, _from: &Member, _draft: &Draft) -> DraftOutcome {
+        DraftOutcome::Failed
+    }
     /// This phone holds alarms and timers on standby: wake by `at`, in
     /// milliseconds since 1970, and call [`Network::check_standby`]. None
     /// when there's nothing to wake for.
@@ -197,19 +207,17 @@ struct Inner {
     /// user, and the members that said theirs is.
     conversation: AtomicBool,
     talking: Mutex<HashSet<DeviceId>>,
-    /// Handoffs sent and not yet answered, by id: the member each went to,
-    /// and the caller waiting.
-    handoffs: Mutex<HashMap<u64, (DeviceId, Sender<()>)>>,
-    next_handoff: AtomicU64,
+    /// Handoffs members haven't yet said they have.
+    handoffs: Asked<()>,
     /// Where a conversation handed to this device goes before the host shows
     /// it: the engine, to follow up on.
     adopt: Mutex<Option<Adopt>>,
-    /// Phones asked who they know and yet to answer, by the question's id,
-    /// and the caller waiting.
-    questions: Mutex<HashMap<u64, (DeviceId, Sender<Option<Vec<Person>>>)>>,
-    next_question: AtomicU64,
+    /// Phones asked who they know.
+    questions: Asked<Option<Vec<Person>>>,
     /// On a phone: its address book.
     find: Mutex<Option<Find>>,
+    /// Phones asked to send a message.
+    drafts: Asked<DraftOutcome>,
     /// On a computer: its alarms and timers on standby, as last listed. None
     /// until it lists them, so a phone isn't told at startup that there are
     /// none.
@@ -361,12 +369,11 @@ impl Network {
             claims: Arc::default(),
             conversation: AtomicBool::new(false),
             talking: Mutex::default(),
-            handoffs: Mutex::default(),
-            next_handoff: AtomicU64::new(0),
+            handoffs: Asked::default(),
             adopt: Mutex::default(),
-            questions: Mutex::default(),
-            next_question: AtomicU64::new(0),
+            questions: Asked::default(),
             find: Mutex::default(),
+            drafts: Asked::default(),
             listed: Mutex::default(),
             handed: Mutex::default(),
             awaiting: Mutex::default(),
@@ -695,6 +702,12 @@ impl Network {
         find: impl Fn(&str) -> Option<Vec<Person>> + Send + Sync + 'static,
     ) {
         *self.inner.find.lock().expect("find") = Some(Arc::new(find));
+    }
+
+    /// On a computer: have `phone` send `draft`. Blocks until the phone says
+    /// what came of it, up to [`SEND_WAIT`].
+    pub fn send_draft(&self, phone: DeviceId, draft: Draft) -> Result<DraftOutcome, SendError> {
+        self.inner.send_draft(phone, draft, SEND_WAIT)
     }
 
     /// On a computer: its alarms and timers to keep on standby on its
@@ -1220,12 +1233,7 @@ impl Inner {
                 return;
             }
             Message::HandedOff { id } => {
-                let mut handoffs = self.handoffs.lock().expect("handoffs");
-                if handoffs.get(&id).is_some_and(|(to, _)| *to == from)
-                    && let Some((_, waiting)) = handoffs.remove(&id)
-                {
-                    let _ = waiting.send(());
-                }
+                self.handoffs.answer(from, id, ());
                 return;
             }
             Message::Standby { items } => {
@@ -1267,12 +1275,23 @@ impl Inner {
                 return;
             }
             Message::People { id, people } => {
-                let mut questions = self.questions.lock().expect("questions");
-                if questions.get(&id).is_some_and(|(to, _)| *to == from)
-                    && let Some((_, waiting)) = questions.remove(&id)
-                {
-                    let _ = waiting.send(people);
+                self.questions.answer(from, id, people);
+                return;
+            }
+            Message::SendDraft { id, draft } => {
+                if self.is(Kind::Phone) {
+                    // On a thread of its own, as a text takes seconds to go
+                    // and a wake vote can't wait behind it.
+                    spawn("AriDevicesSend", Arc::downgrade(self), move |weak| {
+                        if let Some(inner) = weak.upgrade() {
+                            inner.send_for(from, id, &draft);
+                        }
+                    });
                 }
+                return;
+            }
+            Message::DraftOutcome { id, outcome } => {
+                self.drafts.answer(from, id, outcome);
                 return;
             }
             Message::Unknown => return,
@@ -1309,19 +1328,9 @@ impl Inner {
             .get(&to)
             .cloned()
             .ok_or(HandoffError::NotInTouch)?;
-        let id = self.next_handoff.fetch_add(1, Ordering::Relaxed);
-        let (answered, answer) = mpsc::channel();
         self.handoffs
-            .lock()
-            .expect("handoffs")
-            .insert(id, (to, answered));
-        let handed = send_handoff(&peer, id, exchanges).and_then(|()| {
-            answer
-                .recv_timeout(wait)
-                .map_err(|_| HandoffError::NoAnswer)
-        });
-        self.handoffs.lock().expect("handoffs").remove(&id);
-        handed
+            .ask(to, wait, |id| send_handoff(&peer, id, exchanges))?
+            .ok_or(HandoffError::NoAnswer)
     }
 
     /// Member `from` handed this device a conversation: to the engine, then
@@ -1355,26 +1364,14 @@ impl Inner {
         wait: Duration,
     ) -> Result<Vec<Person>, ContactsError> {
         let peer = self.peer(phone).ok_or(ContactsError::NotInTouch)?;
-        let id = self.next_question.fetch_add(1, Ordering::Relaxed);
-        let (answered, answer) = mpsc::channel();
+        let name = name.to_string();
         self.questions
-            .lock()
-            .expect("questions")
-            .insert(id, (phone, answered));
-        let question = Message::FindPeople {
-            id,
-            name: name.into(),
-        };
-        let people = peer
-            .send(&question)
-            .map_err(|_| ContactsError::NotInTouch)
-            .and_then(|()| {
-                answer
-                    .recv_timeout(wait)
-                    .map_err(|_| ContactsError::NoAnswer)
-            });
-        self.questions.lock().expect("questions").remove(&id);
-        people?.ok_or(ContactsError::NotAllowed)
+            .ask(phone, wait, |id| {
+                peer.send(&Message::FindPeople { id, name })
+            })
+            .map_err(|_| ContactsError::NotInTouch)?
+            .ok_or(ContactsError::NoAnswer)?
+            .ok_or(ContactsError::NotAllowed)
     }
 
     /// Computer `from` asked who goes by `name`. Unanswered until the engine
@@ -1390,6 +1387,37 @@ impl Inner {
         {
             self.host.log(&format!(
                 "couldn't tell {from} who this phone knows: {error}"
+            ));
+        }
+    }
+
+    fn send_draft(
+        &self,
+        phone: DeviceId,
+        draft: Draft,
+        wait: Duration,
+    ) -> Result<DraftOutcome, SendError> {
+        let peer = self.peer(phone).ok_or(SendError::NotInTouch)?;
+        self.drafts
+            .ask(phone, wait, |id| {
+                peer.send(&Message::SendDraft { id, draft })
+            })
+            .map_err(|_| SendError::NotInTouch)?
+            .ok_or(SendError::NoAnswer)
+    }
+
+    /// Computer `from` asked for `draft` to be sent.
+    fn send_for(&self, from: DeviceId, id: u64, draft: &Draft) {
+        let Some(member) = self.member(from) else {
+            return;
+        };
+        let outcome = self.host.send_draft(&member, draft);
+        if let Some(Err(error)) = self
+            .peer(from)
+            .map(|peer| peer.send(&Message::DraftOutcome { id, outcome }))
+        {
+            self.host.log(&format!(
+                "couldn't tell {from} what came of its message: {error}"
             ));
         }
     }
@@ -2225,6 +2253,53 @@ impl Inner {
     }
 }
 
+/// Questions sent to members and not yet answered, by id: the member each
+/// went to, and the caller waiting.
+struct Asked<T> {
+    waiting: Mutex<HashMap<u64, (DeviceId, Sender<T>)>>,
+    next: AtomicU64,
+}
+
+impl<T> Default for Asked<T> {
+    fn default() -> Self {
+        Self {
+            waiting: Mutex::default(),
+            next: AtomicU64::new(0),
+        }
+    }
+}
+
+impl<T> Asked<T> {
+    /// Ask `member` the question `send` sends under the id it's given, and
+    /// wait up to `wait` for the answer: None when it doesn't come in time.
+    fn ask<E>(
+        &self,
+        member: DeviceId,
+        wait: Duration,
+        send: impl FnOnce(u64) -> Result<(), E>,
+    ) -> Result<Option<T>, E> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (answered, answer) = mpsc::channel();
+        self.waiting
+            .lock()
+            .expect("waiting")
+            .insert(id, (member, answered));
+        let got = send(id).map(|()| answer.recv_timeout(wait).ok());
+        self.waiting.lock().expect("waiting").remove(&id);
+        got
+    }
+
+    /// Member `from` answered question `id`.
+    fn answer(&self, from: DeviceId, id: u64, answer: T) {
+        let mut waiting = self.waiting.lock().expect("waiting");
+        if waiting.get(&id).is_some_and(|(asked, _)| *asked == from)
+            && let Some((_, caller)) = waiting.remove(&id)
+        {
+            let _ = caller.send(answer);
+        }
+    }
+}
+
 impl Peer {
     /// Seal and send under one lock: frames have to arrive in the order
     /// they were sealed, and two threads sending at once would interleave.
@@ -2480,6 +2555,8 @@ mod tests {
         took: Mutex<Vec<(String, Vec<Item>)>>,
         taken: Mutex<Vec<(String, Vec<String>)>>,
         cancelled: Mutex<Vec<String>>,
+        /// The messages a phone was asked to send, and who by.
+        drafts: Mutex<Vec<(String, Draft)>>,
         /// Whether it has a Bluetooth radio, which hears nothing.
         bluetooth: bool,
     }
@@ -2500,6 +2577,19 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((from.name.clone(), exchanges.to_vec()));
+        }
+
+        fn send_draft(&self, from: &Member, draft: &Draft) -> DraftOutcome {
+            if draft.text == "slow" {
+                thread::sleep(Duration::from_millis(300));
+            }
+            self.drafts
+                .lock()
+                .unwrap()
+                .push((from.name.clone(), draft.clone()));
+            DraftOutcome::Ready {
+                app: "WhatsApp".into(),
+            }
         }
 
         fn standby_wake(&self, at: Option<i64>) {
@@ -2888,6 +2978,75 @@ mod tests {
             Err(ContactsError::NoAnswer)
         );
         assert_eq!(laptop.find_people(id(&phone), "mario"), Ok(vec![]));
+    }
+
+    fn draft(text: &str) -> Draft {
+        Draft {
+            text: text.into(),
+            service: Some("whatsapp".into()),
+            recipient_id: Some("35699000000".into()),
+            recipient_label: Some("Gail Borg".into()),
+            delivery: Some("compose".into()),
+        }
+    }
+
+    #[test]
+    fn a_phone_is_sent_a_computer_s_message_and_says_what_came_of_it() {
+        let ((laptop, _), (phone, phone_host)) = in_touch();
+        assert_eq!(
+            laptop.send_draft(id(&phone), draft("On my way")),
+            Ok(DraftOutcome::Ready {
+                app: "WhatsApp".into()
+            })
+        );
+        assert_eq!(
+            *phone_host.drafts.lock().unwrap(),
+            [("Laptop".to_string(), draft("On my way"))]
+        );
+    }
+
+    #[test]
+    fn a_message_for_a_phone_out_of_touch_never_leaves() {
+        let ((laptop, _), (phone, phone_host)) = in_touch();
+        let to = id(&phone);
+        drop(phone);
+        assert!(eventually(|| laptop.connected().is_empty()));
+        assert_eq!(
+            laptop.send_draft(to, draft("On my way")),
+            Err(SendError::NotInTouch)
+        );
+        assert!(phone_host.drafts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_phone_slow_to_send_still_hears_the_wake_vote() {
+        let ((laptop, _), (phone, phone_host)) = in_touch();
+        assert_eq!(
+            laptop
+                .inner
+                .send_draft(id(&phone), draft("slow"), Duration::from_millis(50)),
+            Err(SendError::NoAnswer)
+        );
+        laptop.set_conversation(true);
+        assert!(eventually(|| !phone
+            .inner
+            .talking
+            .lock()
+            .unwrap()
+            .is_empty()));
+        assert!(phone_host.drafts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_computer_sends_nothing_for_a_phone() {
+        let ((laptop, laptop_host), (phone, _)) = in_touch();
+        assert_eq!(
+            phone
+                .inner
+                .send_draft(id(&laptop), draft("On my way"), Duration::from_millis(200)),
+            Err(SendError::NoAnswer)
+        );
+        assert!(laptop_host.drafts.lock().unwrap().is_empty());
     }
 
     fn item(id: &str, kind: ItemKind, due: i64) -> Item {
