@@ -420,6 +420,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A question a typed turn was asked can be answered aloud: `continue_by_voice` starts a voice
+  turn in the conversation on screen. `start_turn` drops the question, and the answer went to
+  the assistant.
 - The small on-device model (Gemma 3 1B) loads in a LiteRT-LM built from its public source,
   such as the F-Droid app's, which can't read the settings in Google's file. The fallback
   download is now Ari's copy with those settings replaced, as the manifest's is. The model

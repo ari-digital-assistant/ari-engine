@@ -555,7 +555,10 @@ impl Core {
     /// see [`reveal`](Self::reveal). The vote runs inside the time a quiet
     /// wake listens unseen anyway, and a cold start waits [`VOTE_WAIT_MS`] for
     /// it.
-    pub(crate) fn start(&mut self, io: &dyn SessionIo, verify_wake: bool, quiet: bool) -> bool {
+    ///
+    /// `continues` is for a turn in a conversation on screen, which can
+    /// answer a question a typed turn was asked there.
+    pub(crate) fn start(&mut self, io: &dyn SessionIo, verify_wake: bool, quiet: bool, continues: bool) -> bool {
         if self.active {
             io.log(LogLevel::Warn, "VoiceSession.start() called while already active — ignoring");
             return false;
@@ -568,7 +571,9 @@ impl Core {
         self.wake_preroll = verify_wake.then(|| io.peek_recent(PREROLL_CAPTURE_SECONDS));
         // A fresh wake cancels any reply the engine was still waiting on from
         // a previous turn: the user has clearly moved on.
-        io.engine(EngineCall::CancelPendingReply, self.tag());
+        if !continues {
+            io.engine(EngineCall::CancelPendingReply, self.tag());
+        }
         self.awaiting_reply = false;
         self.talk_mode = false;
         // The first state goes out before this returns, so the overlay never

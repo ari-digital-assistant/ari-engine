@@ -292,7 +292,7 @@ impl S {
     }
 
     fn start(&mut self, verify_wake: bool, quiet: bool) -> bool {
-        self.core.start(&self.io, verify_wake, quiet)
+        self.core.start(&self.io, verify_wake, quiet, false)
     }
 
     fn stt(&mut self, event: SttEvent) {
@@ -693,6 +693,16 @@ fn a_skills_question_rearms_the_mic_once_it_has_been_asked() {
     s.speech_done(2);
     s.advance(3_000);
     assert_eq!(utterance(&s.take()).map(|c| c.turn), Some(UtteranceTurn::Reply));
+}
+
+#[test]
+fn only_a_turn_that_continues_the_conversation_keeps_its_question() {
+    for (continues, dropped) in [(false, 1), (true, 0)] {
+        let mut s = S::new(streaming(), keep_everything());
+        s.core.start(&s.io, false, false, continues);
+        let calls = s.engine_calls();
+        assert_eq!(calls.iter().filter(|c| **c == EngineCall::CancelPendingReply).count(), dropped);
+    }
 }
 
 #[test]

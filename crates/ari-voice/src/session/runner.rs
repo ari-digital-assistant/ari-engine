@@ -39,7 +39,7 @@ pub enum HostHeard {
 }
 
 enum Msg {
-    Start { verify_wake: bool, quiet: bool, reply: SyncSender<bool> },
+    Start { verify_wake: bool, quiet: bool, continues: bool, reply: SyncSender<bool> },
     StartDictation { reply: SyncSender<bool> },
     StopDictation,
     Dismiss,
@@ -339,8 +339,8 @@ fn engine_worker(
 
 fn handle(core: &mut Core, io: &RunnerIo, active: &AtomicBool, msg: Msg) -> bool {
     match msg {
-        Msg::Start { verify_wake, quiet, reply } => {
-            let started = core.start(io, verify_wake, quiet);
+        Msg::Start { verify_wake, quiet, continues, reply } => {
+            let started = core.start(io, verify_wake, quiet, continues);
             active.store(core.is_active(), Ordering::SeqCst);
             let _ = reply.send(started);
         }
@@ -474,7 +474,13 @@ impl VoicePipeline {
     /// state has gone to the host by the time this returns. Never call it
     /// from inside a host callback.
     pub fn start_turn(&self, verify_wake: bool, quiet: bool) -> bool {
-        self.ask(|reply| Msg::Start { verify_wake, quiet, reply })
+        self.ask(|reply| Msg::Start { verify_wake, quiet, continues: false, reply })
+    }
+
+    /// Begin a voice turn in the conversation on screen: unlike
+    /// [`Self::start_turn`], it can answer a question a typed turn was asked.
+    pub fn continue_by_voice(&self) -> bool {
+        self.ask(|reply| Msg::Start { verify_wake: false, quiet: false, continues: true, reply })
     }
 
     /// Begin a dictation; false when a session is already running.
