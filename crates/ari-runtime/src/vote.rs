@@ -79,48 +79,12 @@ impl Ballot for PairedBallot {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, SocketAddr};
-    use std::thread;
-    use std::time::Duration;
-
-    use ari_devices::{Device, Host};
-
     use super::*;
-
-    struct Quiet;
-
-    impl Host for Quiet {
-        fn keep(&self, _: &str) {}
-        fn changed(&self) {}
-        fn log(&self, _: &str) {}
-    }
-
-    fn network(name: &str, kind: Kind) -> Arc<Network> {
-        let device = Device::new(name, kind).unwrap();
-        Arc::new(Network::start(device, Arc::new(Quiet), false).unwrap())
-    }
-
-    fn eventually(done: impl Fn() -> bool) -> bool {
-        (0..100).any(|_| {
-            done() || {
-                thread::sleep(Duration::from_millis(50));
-                false
-            }
-        })
-    }
+    use crate::paired::{eventually, in_touch};
 
     #[test]
     fn the_session_hears_which_paired_device_won_by_its_kind() {
-        let (laptop, phone) = (
-            network("Laptop", Kind::Computer),
-            network("Pixel", Kind::Phone),
-        );
-        let mut invite = laptop.invite().unwrap();
-        invite.addresses = vec![SocketAddr::new(Ipv4Addr::LOCALHOST.into(), laptop.port())];
-        phone.pair(&invite).unwrap();
-        assert!(eventually(
-            || laptop.connected().len() == 1 && phone.connected().len() == 1
-        ));
+        let (laptop, phone) = in_touch();
 
         let (on_laptop, on_phone) = (PairedVote::new(&laptop), PairedVote::new(&phone));
         let claim = |clarity_db| WakeClaim {

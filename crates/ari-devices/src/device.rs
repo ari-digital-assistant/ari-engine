@@ -553,8 +553,9 @@ impl Device {
                 Ok(true)
             }
             Message::BeaconKey { .. } => Ok(false),
-            // Where a session runs, the wake vote, handoffs and alarms on
-            // standby are the network's business, not the group's.
+            // Where a session runs, the wake vote, handoffs, alarms on
+            // standby and contacts are the network's business, not the
+            // group's.
             Message::Addresses(_)
             | Message::Wake(_)
             | Message::Conversation { .. }
@@ -567,6 +568,8 @@ impl Device {
             | Message::Taken { .. }
             | Message::Away
             | Message::Cancel { .. }
+            | Message::FindPeople { .. }
+            | Message::People { .. }
             | Message::Unknown => Ok(false),
         }
     }

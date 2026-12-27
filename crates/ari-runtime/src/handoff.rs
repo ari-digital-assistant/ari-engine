@@ -100,50 +100,15 @@ impl PairedDevices for PairedHandoff {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, SocketAddr};
-    use std::thread;
-    use std::time::Duration;
-
-    use ari_devices::{Device, Host};
     use ari_engine::ConversationMemory;
 
     use super::*;
+    use crate::paired::in_touch;
     use crate::{Providers, Reply};
-
-    struct Quiet;
-
-    impl Host for Quiet {
-        fn keep(&self, _: &str) {}
-        fn changed(&self) {}
-        fn log(&self, _: &str) {}
-    }
-
-    fn network(name: &str, kind: Kind) -> Arc<Network> {
-        let device = Device::new(name, kind).unwrap();
-        Arc::new(Network::start(device, Arc::new(Quiet), false).unwrap())
-    }
-
-    fn eventually(done: impl Fn() -> bool) -> bool {
-        (0..100).any(|_| {
-            done() || {
-                thread::sleep(Duration::from_millis(50));
-                false
-            }
-        })
-    }
 
     #[test]
     fn a_conversation_handed_off_is_followed_up_on_by_the_device_it_went_to() {
-        let (laptop, phone) = (
-            network("Laptop", Kind::Computer),
-            network("Pixel", Kind::Phone),
-        );
-        let mut invite = laptop.invite().unwrap();
-        invite.addresses = vec![SocketAddr::new(Ipv4Addr::LOCALHOST.into(), laptop.port())];
-        phone.pair(&invite).unwrap();
-        assert!(eventually(
-            || laptop.connected().len() == 1 && phone.connected().len() == 1
-        ));
+        let (laptop, phone) = in_touch();
         let (on_laptop, on_phone) = (
             Arc::new(Runtime::new(Providers::default())),
             Arc::new(Runtime::new(Providers::default())),

@@ -32,6 +32,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 
 use crate::bytes::{self, from_hex, hex};
+use crate::contacts::{ContactsError, Person};
 use crate::device::INVITE_MS;
 use crate::handoff::{Exchange, HandoffError};
 use crate::link::{Incoming, Link, Wire};
@@ -72,6 +73,9 @@ const LONGEST_WAIT: Duration = Duration::from_secs(300);
 /// How long a handoff waits for the member to say it has it: a long
 /// conversation takes a few seconds over Bluetooth.
 const HANDOFF_WAIT: Duration = Duration::from_secs(10);
+/// How long a phone gets to look someone up: the user is waiting on it, and
+/// a phone with an older Ari never answers.
+const PEOPLE_WAIT: Duration = Duration::from_secs(5);
 /// How long a phone waits for its computer to answer a check, and a computer
 /// for its phone to take over an item it asked it to ring.
 const STANDBY_WAIT: Duration = Duration::from_secs(10);
@@ -200,6 +204,12 @@ struct Inner {
     /// Where a conversation handed to this device goes before the host shows
     /// it: the engine, to follow up on.
     adopt: Mutex<Option<Adopt>>,
+    /// Phones asked who they know and yet to answer, by the question's id,
+    /// and the caller waiting.
+    questions: Mutex<HashMap<u64, (DeviceId, Sender<Option<Vec<Person>>>)>>,
+    next_question: AtomicU64,
+    /// On a phone: its address book.
+    find: Mutex<Option<Find>>,
     /// On a computer: its alarms and timers on standby, as last listed. None
     /// until it lists them, so a phone isn't told at startup that there are
     /// none.
@@ -233,6 +243,7 @@ struct Inner {
 
 type Adopt = Arc<dyn Fn(&[Exchange]) + Send + Sync>;
 type Take = Arc<dyn Fn(&Item) -> Option<String> + Send + Sync>;
+type Find = Arc<dyn Fn(&str) -> Option<Vec<Person>> + Send + Sync>;
 
 /// An answer waited for, about alarms and timers on standby.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -353,6 +364,9 @@ impl Network {
             handoffs: Mutex::default(),
             next_handoff: AtomicU64::new(0),
             adopt: Mutex::default(),
+            questions: Mutex::default(),
+            next_question: AtomicU64::new(0),
+            find: Mutex::default(),
             listed: Mutex::default(),
             handed: Mutex::default(),
             awaiting: Mutex::default(),
@@ -666,6 +680,21 @@ impl Network {
     /// before the host shows it.
     pub fn on_handoff(&self, adopt: impl Fn(&[Exchange]) + Send + Sync + 'static) {
         *self.inner.adopt.lock().expect("adopt") = Some(Arc::new(adopt));
+    }
+
+    /// On a computer: the people in `phone`'s address book who go by `name`.
+    /// Blocks until the phone answers, up to [`PEOPLE_WAIT`].
+    pub fn find_people(&self, phone: DeviceId, name: &str) -> Result<Vec<Person>, ContactsError> {
+        self.inner.find_people(phone, name, PEOPLE_WAIT)
+    }
+
+    /// On a phone: answer a computer asking who goes by a name with `find`,
+    /// None when Ari may not read the address book.
+    pub fn on_find_people(
+        &self,
+        find: impl Fn(&str) -> Option<Vec<Person>> + Send + Sync + 'static,
+    ) {
+        *self.inner.find.lock().expect("find") = Some(Arc::new(find));
     }
 
     /// On a computer: its alarms and timers to keep on standby on its
@@ -1231,6 +1260,21 @@ impl Inner {
                 self.cancelled(from, &id);
                 return;
             }
+            Message::FindPeople { id, name } => {
+                if self.is(Kind::Phone) {
+                    self.tell_people(from, id, &name);
+                }
+                return;
+            }
+            Message::People { id, people } => {
+                let mut questions = self.questions.lock().expect("questions");
+                if questions.get(&id).is_some_and(|(to, _)| *to == from)
+                    && let Some((_, waiting)) = questions.remove(&id)
+                {
+                    let _ = waiting.send(people);
+                }
+                return;
+            }
             Message::Unknown => return,
             Message::Member(_) | Message::BeaconKey { .. } => {}
         }
@@ -1300,6 +1344,52 @@ impl Inner {
         if let Some(Err(error)) = peer.map(|peer| peer.send(&Message::HandedOff { id })) {
             self.host.log(&format!(
                 "couldn't tell {from} its handoff arrived: {error}"
+            ));
+        }
+    }
+
+    fn find_people(
+        &self,
+        phone: DeviceId,
+        name: &str,
+        wait: Duration,
+    ) -> Result<Vec<Person>, ContactsError> {
+        let peer = self.peer(phone).ok_or(ContactsError::NotInTouch)?;
+        let id = self.next_question.fetch_add(1, Ordering::Relaxed);
+        let (answered, answer) = mpsc::channel();
+        self.questions
+            .lock()
+            .expect("questions")
+            .insert(id, (phone, answered));
+        let question = Message::FindPeople {
+            id,
+            name: name.into(),
+        };
+        let people = peer
+            .send(&question)
+            .map_err(|_| ContactsError::NotInTouch)
+            .and_then(|()| {
+                answer
+                    .recv_timeout(wait)
+                    .map_err(|_| ContactsError::NoAnswer)
+            });
+        self.questions.lock().expect("questions").remove(&id);
+        people?.ok_or(ContactsError::NotAllowed)
+    }
+
+    /// Computer `from` asked who goes by `name`. Unanswered until the engine
+    /// is up, which has the address book.
+    fn tell_people(&self, from: DeviceId, id: u64, name: &str) {
+        let Some(find) = self.find.lock().expect("find").clone() else {
+            return;
+        };
+        let people = find(name);
+        if let Some(Err(error)) = self
+            .peer(from)
+            .map(|peer| peer.send(&Message::People { id, people }))
+        {
+            self.host.log(&format!(
+                "couldn't tell {from} who this phone knows: {error}"
             ));
         }
     }
@@ -2374,6 +2464,7 @@ mod tests {
 
     use super::*;
     use crate::Kind;
+    use crate::contacts::Channel;
     use crate::vote::Outcome;
 
     #[derive(Default)]
@@ -2739,6 +2830,64 @@ mod tests {
         // The session still works.
         assert_eq!(laptop.hand_off(id(&phone), &[exchange(1, 10)]), Ok(()));
         assert_eq!(phone_host.handed.lock().unwrap().len(), 1);
+    }
+
+    fn gail() -> Person {
+        Person {
+            name: "Gail Borg".into(),
+            channels: vec![Channel {
+                service: "sms".into(),
+                id: "+35699000000".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_phone_says_who_it_knows_by_the_name_a_computer_asks_for() {
+        let ((laptop, _), (phone, _)) = in_touch();
+        phone.on_find_people(|name| Some(if name == "gail" { vec![gail()] } else { vec![] }));
+        assert_eq!(laptop.find_people(id(&phone), "gail"), Ok(vec![gail()]));
+        assert_eq!(laptop.find_people(id(&phone), "mario"), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_phone_ari_may_not_read_the_address_book_of_says_so() {
+        let ((laptop, _), (phone, _)) = in_touch();
+        phone.on_find_people(|_| None);
+        assert_eq!(
+            laptop.find_people(id(&phone), "gail"),
+            Err(ContactsError::NotAllowed)
+        );
+    }
+
+    #[test]
+    fn a_computer_is_never_asked_who_it_knows() {
+        let ((laptop, _), (phone, _)) = in_touch();
+        laptop.on_find_people(|_| Some(vec![gail()]));
+        assert_eq!(
+            phone
+                .inner
+                .find_people(id(&laptop), "gail", Duration::from_millis(200)),
+            Err(ContactsError::NoAnswer)
+        );
+    }
+
+    #[test]
+    fn a_phone_s_late_answer_isn_t_taken_for_the_next_name_s() {
+        let ((laptop, _), (phone, _)) = in_touch();
+        phone.on_find_people(|name| {
+            if name == "gail" {
+                thread::sleep(Duration::from_millis(300));
+            }
+            Some(if name == "gail" { vec![gail()] } else { vec![] })
+        });
+        assert_eq!(
+            laptop
+                .inner
+                .find_people(id(&phone), "gail", Duration::from_millis(100)),
+            Err(ContactsError::NoAnswer)
+        );
+        assert_eq!(laptop.find_people(id(&phone), "mario"), Ok(vec![]));
     }
 
     fn item(id: &str, kind: ItemKind, due: i64) -> Item {

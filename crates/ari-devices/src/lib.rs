@@ -7,6 +7,7 @@
 //! Bluetooth, or a test passing frames by hand) carries them.
 
 mod bytes;
+pub mod contacts;
 mod device;
 pub mod handoff;
 mod invite;

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use ari_devices::Network;
 use ari_runtime::Runtime;
-use ari_runtime::{handoff, standby};
+use ari_runtime::{contacts, handoff, standby};
 use ari_runtime::vote::PairedVote;
 use ari_voice::cloud_stt::{CloudSttFailure, CloudSttService};
 use ari_voice::detector::{OWW_EMBEDDING_FILE, OWW_MELSPECTROGRAM_FILE, WakeDetector};
@@ -311,8 +311,9 @@ pub struct FfiVoicePipeline {
     joining: Mutex<Joining>,
 }
 
-/// The paired devices and the engine, joined for handoff and for alarms on
-/// standby once both are attached, whichever comes first.
+/// The paired devices and the engine, joined for handoff, for alarms on
+/// standby and for this phone's contacts once both are attached, whichever
+/// comes first.
 #[derive(Default)]
 struct Joining {
     devices: Option<Arc<Network>>,
@@ -326,6 +327,7 @@ impl FfiVoicePipeline {
         if let Joining { devices: Some(network), engine: Some(runtime) } = &*joining {
             handoff::attach(network, runtime);
             standby::attach(network, runtime);
+            contacts::attach(network, runtime);
         }
     }
 }

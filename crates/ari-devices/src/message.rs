@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::bytes::key;
+use crate::contacts::Person;
 use crate::device::Member;
 use crate::handoff::Exchange;
 use crate::standby::Item;
@@ -74,6 +75,18 @@ pub enum Message {
     /// A timer that moved, cancelled on the sender's side.
     Cancel {
         id: String,
+    },
+    /// A computer asking the receiving phone who in its address book goes by
+    /// `name`. The phone answers [`Message::People`] with the same `id`.
+    FindPeople {
+        id: u64,
+        name: String,
+    },
+    /// The people a phone found, or None when Ari may not read its address
+    /// book.
+    People {
+        id: u64,
+        people: Option<Vec<Person>>,
     },
     /// A message from a later Ari that this one doesn't know: passed over,
     /// rather than ending the session. Never sent.

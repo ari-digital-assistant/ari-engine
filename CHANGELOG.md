@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Contacts between paired devices: a computer asks its phone who goes by a name the user
+  said, and hears how each can be reached. The phone answers from the address book its
+  skills use, only while Ari may read it, and never with the whole list. A phone answers
+  as soon as it runs this engine; a computer hands `ari_runtime::contacts::PairedContacts`
+  to its `Providers`.
 - `AssistantRegistry::can_answer`: whether the active assistant can answer now, with the key
   or the model it needs, so the empty conversation only says Ari can chat when it can
   ([F-Droid review](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/64021)).

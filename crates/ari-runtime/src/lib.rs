@@ -21,7 +21,10 @@ use ari_skills::{CalculatorSkill, CurrentTimeSkill, DateSkill, GreetingSkill, Op
 use ari_voice::session::{AnswerSink, EngineReply, ReplyFlags, TurnEngine};
 
 pub mod assistants;
+pub mod contacts;
 pub mod handoff;
+#[cfg(test)]
+mod paired;
 pub mod settings;
 pub mod skills;
 pub mod standby;

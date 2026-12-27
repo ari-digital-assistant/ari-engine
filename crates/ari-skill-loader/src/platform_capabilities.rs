@@ -391,7 +391,7 @@ pub trait ContactsProvider: Send + Sync {
     fn lookup(&self, query: &str) -> Vec<Contact>;
 }
 
-/// Default for hosts with no address book (CLI, Linux, tests). Reports no
+/// Default for hosts with no address book (CLI, tests). Reports no
 /// permission so skills take their degraded path rather than assuming an
 /// empty address book means "no such person".
 pub struct NullContactsProvider;
