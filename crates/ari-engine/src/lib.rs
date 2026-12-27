@@ -18,7 +18,7 @@ pub mod welcome;
 #[cfg(feature = "llm")]
 mod answer_stream;
 pub use named_assistant::NamedAssistantBinding;
-use device_handoff::{Exchange, PairedDevices};
+use device_handoff::{DeviceKind, Exchange, PairedDevices};
 
 /// Pseudo skill-id used for engine-emitted log lines so they surface in
 /// `adb logcat -s AriSkill` alongside real skill traces without being
@@ -616,6 +616,18 @@ fn starts_with_phrase(normalized: &str, phrases: &[&str]) -> bool {
             .strip_prefix(p)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
     })
+}
+
+/// The service `question` leads to sending a message by, if nothing here can:
+/// a computer needs a paired phone for all but email, which it writes in its
+/// own mail app.
+fn unsendable(question: &serde_json::Value, devices: Option<&dyn PairedDevices>) -> Option<String> {
+    let service = question.get("sends_by")?.as_str()?;
+    let devices = devices?;
+    let sendable = service == "email"
+        || devices.this_device().kind == DeviceKind::Phone
+        || devices.paired().iter().any(|d| d.kind == DeviceKind::Phone);
+    (!sendable).then(|| service.to_string())
 }
 
 /// Strip an `await_reply` field from an action envelope, returning its
@@ -2603,6 +2615,12 @@ impl Engine {
                     skill.id(),
                 ),
             );
+        }
+
+        // A question about a message that can't go from here isn't asked: the
+        // frontend says why instead.
+        if let Some(service) = unsendable(&action["await_reply"], self.paired_devices.as_deref()) {
+            break 'intercept Response::Action(serde_json::json!({ "v": 1, "unsendable": service }));
         }
 
         // Multi-turn: a skill asking a question records a pending turn keyed
@@ -7119,6 +7137,66 @@ mod tests {
         assert_eq!(text(engine.process_input("continue this on my tablet")), "You don't have a device called tablet.");
         assert!(!engine.take_exit_signal());
         assert!(engine.has_pending_turn());
+    }
+
+    /// Asks before sending a message by the service it's given.
+    struct ConfirmingSkill;
+
+    impl Skill for ConfirmingSkill {
+        fn id(&self) -> &str { "message" }
+        fn specificity(&self) -> Specificity { Specificity::High }
+        fn score(&self, _: &str, _: &SkillContext) -> f32 { 1.0 }
+        fn execute(&self, service: &str, _: &SkillContext) -> Response {
+            Response::Action(serde_json::json!({
+                "v": 1,
+                "speak": "Want me to send it?",
+                "await_reply": { "context": "confirm", "sends_by": service },
+            }))
+        }
+    }
+
+    /// This device and those paired with it, by kind.
+    struct Group(DeviceKind, Vec<DeviceKind>);
+
+    impl PairedDevices for Group {
+        fn this_device(&self) -> device_handoff::HandoffDevice {
+            device_handoff::HandoffDevice { id: "this".into(), name: "This".into(), kind: self.0 }
+        }
+        fn paired(&self) -> Vec<device_handoff::HandoffDevice> {
+            let device = |kind: &DeviceKind| device_handoff::HandoffDevice { id: "other".into(), name: "Other".into(), kind: *kind };
+            self.1.iter().map(device).collect()
+        }
+        fn hand_off(&self, _: &str, _: &[Exchange]) -> Result<(), device_handoff::HandoffFailure> {
+            Err(device_handoff::HandoffFailure::NotInTouch)
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_message_that_can_t_go_from_here_isn_t_asked() {
+        use DeviceKind::{Computer, Phone};
+        let ask = |devices: Option<Group>, service: &str| {
+            let mut engine = Engine::new();
+            engine.register_skill(Box::new(ConfirmingSkill));
+            engine.set_paired_devices(devices.map(|d| Arc::new(d) as Arc<dyn PairedDevices>));
+            let (response, _) = engine.process_input_traced(service);
+            let Response::Action(envelope) = response else { panic!("expected an action, got {response:?}") };
+            (envelope, engine.has_pending_turn())
+        };
+
+        for paired in [vec![], vec![Computer]] {
+            let unasked = serde_json::json!({ "v": 1, "unsendable": "sms" });
+            assert_eq!(ask(Some(Group(Computer, paired)), "sms"), (unasked, false));
+        }
+
+        let asked = serde_json::json!({ "v": 1, "speak": "Want me to send it?" });
+        for (devices, service) in [
+            (Some(Group(Computer, vec![Computer, Phone])), "sms"),
+            (Some(Group(Phone, vec![])), "sms"),
+            (Some(Group(Computer, vec![])), "email"),
+            (None, "sms"),
+        ] {
+            assert_eq!(ask(devices, service), (asked.clone(), true), "{service}");
+        }
     }
 
     #[test]

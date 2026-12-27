@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FfiDevicesHost::send_message`. An email doesn't go to the phone:
   `ari_runtime::messages::email_link` gives the `mailto:` link that opens it in the
   computer's mail app.
+- A skill's question can name the messaging service it leads to sending by, as `sends_by` in
+  `await_reply`. On a computer with no phone paired, a service that needs one isn't asked
+  about: the envelope carries `unsendable` with the service, and the frontend says why.
 - Contacts between paired devices: a computer asks its phone who goes by a name the user
   said, and hears how each can be reached. The phone answers from the address book its
   skills use, only while Ari may read it, and never with the whole list. A phone answers

@@ -37,6 +37,9 @@ pub struct PresentationEnvelope {
     pub alarm: Option<AlarmAction>,
     pub navigate: Option<NavigateAction>,
     pub message: Option<MessageAction>,
+    /// The messaging service a skill was about to ask about, when nothing
+    /// here can send by it. The engine puts it in place of the question.
+    pub unsendable: Option<String>,
     pub reply: Option<ReplyAction>,
     pub search: Option<String>,
     pub open_url: Option<String>,
@@ -338,6 +341,7 @@ impl PresentationEnvelope {
                     delivery: string(m, "delivery"),
                 })
             }),
+            unsendable: string(o, "unsendable"),
             reply: object(o, "reply").and_then(|r| {
                 Some(ReplyAction {
                     text: string(r, "text")?,
@@ -1082,6 +1086,12 @@ mod tests {
         assert_eq!((bare.service, bare.recipient_id, bare.recipient_label, bare.delivery), (None, None, None, None));
         assert_eq!(parse(r#"{"v":1,"message":{"service":"whatsapp","recipient_label":"Mario"}}"#).message, None);
         assert_eq!(parse(r#"{"v":1,"speak":"hi"}"#).message, None);
+    }
+
+    #[test]
+    fn a_service_nothing_here_can_send_by_is_named() {
+        assert_eq!(parse(r#"{"v":1,"unsendable":"sms"}"#).unsendable.as_deref(), Some("sms"));
+        assert_eq!(parse(r#"{"v":1,"speak":"hi"}"#).unsendable, None);
     }
 
     #[test]
