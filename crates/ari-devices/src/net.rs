@@ -3210,6 +3210,8 @@ mod tests {
         let kept = laptop_host.kept.lock().unwrap().clone().unwrap();
         drop(laptop);
         let laptop = Network::start(Device::restore(&kept).unwrap(), laptop_host, false).unwrap();
+        // Found while its old session still seems open, it isn't reached.
+        assert!(eventually(|| phone.connected().is_empty()));
         phone.found(id(&laptop), here(&laptop));
         assert!(eventually(|| phone.connected() == [id(&laptop)]));
         thread::sleep(LOST_GRACE * 2);
