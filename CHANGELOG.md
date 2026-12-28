@@ -28,9 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Messages through an app on the computer that's signed in to the user's messaging services
   (`ari_engine::connected_apps`), so nobody has to press send. A skill adds `find_chat` to
   its answer, and hears which chats go by that name if a connected app sends by that
-  service. If none does, or a paired phone may know who it is, its answer stands, so the
-  same skill works on an engine without this. A message to one of those chats carries it
-  as `chat`.
+  service. If none does, its answer stands, so the same skill works on an engine without
+  this. It also stands when the app has no such chat and the answer is a message, or a
+  question on the way to one, that a paired phone may send. A message to one of those
+  chats carries it as `chat`.
 - A skill's question can name the messaging service it leads to sending by, as `sends_by` in
   `await_reply`. On a computer with no phone paired, a service that needs one and that no
   connected app sends by isn't asked about: the envelope carries `unsendable` with the
