@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod connected_apps;
 pub mod device_handoff;
 pub mod message_rows;
 pub mod named_assistant;
@@ -18,6 +19,7 @@ pub mod welcome;
 #[cfg(feature = "llm")]
 mod answer_stream;
 pub use named_assistant::NamedAssistantBinding;
+use connected_apps::ConnectedApps;
 use device_handoff::{DeviceKind, Exchange, PairedDevices};
 
 /// Pseudo skill-id used for engine-emitted log lines so they surface in
@@ -619,15 +621,24 @@ fn starts_with_phrase(normalized: &str, phrases: &[&str]) -> bool {
 }
 
 /// The service `question` leads to sending a message by, if nothing here can:
-/// a computer needs a paired phone for all but email, which it writes in its
-/// own mail app.
-fn unsendable(question: &serde_json::Value, devices: Option<&dyn PairedDevices>) -> Option<String> {
+/// a computer needs a paired phone or a connected app for all but email,
+/// which it writes in its own mail app.
+fn unsendable(
+    question: &serde_json::Value,
+    devices: Option<&dyn PairedDevices>,
+    apps: Option<&dyn ConnectedApps>,
+) -> Option<String> {
     let service = question.get("sends_by")?.as_str()?;
     let devices = devices?;
     let sendable = service == "email"
         || devices.this_device().kind == DeviceKind::Phone
-        || devices.paired().iter().any(|d| d.kind == DeviceKind::Phone);
+        || has_phone(devices)
+        || apps.is_some_and(|apps| apps.sends_by(service));
     (!sendable).then(|| service.to_string())
+}
+
+fn has_phone(devices: &dyn PairedDevices) -> bool {
+    devices.paired().iter().any(|d| d.kind == DeviceKind::Phone)
 }
 
 /// Strip an `await_reply` field from an action envelope, returning its
@@ -706,6 +717,9 @@ pub struct Engine {
     /// The user's other devices, to hand the conversation to. `None` when
     /// this device isn't running paired devices.
     paired_devices: Option<Arc<dyn PairedDevices>>,
+    /// What sends messages from this computer. `None` when the frontend has
+    /// no such apps.
+    connected_apps: Option<Arc<dyn ConnectedApps>>,
     /// Where an on-device answer goes while it's being written. Set by the
     /// host around a single `process_input` call.
     #[cfg(feature = "llm")]
@@ -797,6 +811,7 @@ impl Engine {
             log_sink: None,
             envelope_sink: None,
             paired_devices: None,
+            connected_apps: None,
             #[cfg(feature = "llm")]
             answer_sink: None,
             named_assistants: Vec::new(),
@@ -1373,6 +1388,12 @@ impl Engine {
     /// my phone" hands the conversation to them.
     pub fn set_paired_devices(&mut self, devices: Option<Arc<dyn PairedDevices>>) {
         self.paired_devices = devices;
+    }
+
+    /// The apps on this computer that send messages for Ari: a skill's
+    /// message goes through one that has the chat, ahead of a paired phone.
+    pub fn set_connected_apps(&mut self, apps: Option<Arc<dyn ConnectedApps>>) {
+        self.connected_apps = apps;
     }
 
     /// Install the sink the next on-device answer goes to while it's being
@@ -2564,6 +2585,56 @@ impl Engine {
         )
     }
 
+    /// `skill`'s answer to the chats it asked to look for in `action`, or
+    /// `None` when `action`, which is its answer without them, stands: no
+    /// connected app sends by that service, or the app knows nobody by that
+    /// name and a paired phone may.
+    fn answer_with_chats(
+        &self,
+        skill: &dyn Skill,
+        user: &str,
+        action: &mut serde_json::Value,
+    ) -> Option<Response> {
+        let wanted = action.as_object_mut()?.remove("find_chat")?;
+        if !skill.has_capability(CONTACTS_CAP) {
+            self.log(
+                LogLevel::Warn,
+                &format!(
+                    "skill '{}' looked for a chat without declaring `{CONTACTS_CAP}`: dropped",
+                    skill.id(),
+                ),
+            );
+            return None;
+        }
+        let service = wanted.get("service")?.as_str()?;
+        let name = wanted.get("name")?.as_str()?.trim();
+        let context = wanted.get("context")?.as_str()?;
+        let apps = self.connected_apps.as_deref()?;
+        // No name would match every chat there is.
+        if name.is_empty() || !apps.sends_by(service) {
+            return None;
+        }
+        let phone = self.paired_devices.as_deref().is_some_and(has_phone);
+        let found = match apps.find(service, name) {
+            Ok(found) => found,
+            Err(reason) => {
+                self.log(LogLevel::Warn, &format!("no looking for a chat on {service}: {reason}"));
+                return (!phone).then(|| Response::Action(serde_json::json!({ "v": 1, "speak": reason })));
+            }
+        };
+        if found.chats.is_empty() && phone {
+            return None;
+        }
+        let ctx = SkillContext { raw_input: user.to_string(), ..self.ctx.clone() };
+        let mut answer = skill.execute_reply(context, &found.to_json(), &ctx);
+        if let Response::Action(action) = &mut answer
+            && let Some(action) = action.as_object_mut()
+        {
+            action.remove("find_chat");
+        }
+        Some(answer)
+    }
+
     fn maybe_intercept_consult(
         &self,
         skill: Arc<dyn Skill>,
@@ -2578,6 +2649,11 @@ impl Engine {
             Response::Action(v) => v,
             other => break 'intercept other,
         };
+        match self.answer_with_chats(&*skill, user, &mut action) {
+            Some(Response::Action(answer)) => action = answer,
+            Some(other) => break 'intercept other,
+            None => {}
+        }
 
         // A model behind the skill wrote markdown: speak its plain text.
         plain_text::plain_speak(&mut action);
@@ -2619,7 +2695,11 @@ impl Engine {
 
         // A question about a message that can't go from here isn't asked: the
         // frontend says why instead.
-        if let Some(service) = unsendable(&action["await_reply"], self.paired_devices.as_deref()) {
+        if let Some(service) = unsendable(
+            &action["await_reply"],
+            self.paired_devices.as_deref(),
+            self.connected_apps.as_deref(),
+        ) {
             break 'intercept Response::Action(serde_json::json!({ "v": 1, "unsendable": service }));
         }
 
@@ -3100,6 +3180,8 @@ fn pick_delay_phrase() -> &'static str {
 const CRITICAL_ALERT_CAP: &str = "critical_alert";
 const SEND_MESSAGE_CAP: &str = "send_message";
 const REPLY_CAP: &str = "reply";
+/// Whoever may look a person up in the address book may do so by chat too.
+const CONTACTS_CAP: &str = "contacts";
 
 /// Demote any critical / full-takeover alert in an action envelope that the
 /// emitting skill never declared. A skill without the `critical_alert`
@@ -7171,6 +7253,121 @@ mod tests {
         }
     }
 
+    /// Looks for a chat with whoever it's given, and repeats what it's told
+    /// of them.
+    struct ChatSkill {
+        capabilities: &'static [&'static str],
+    }
+
+    impl Skill for ChatSkill {
+        fn id(&self) -> &str { "message" }
+        fn specificity(&self) -> Specificity { Specificity::High }
+        fn score(&self, _: &str, _: &SkillContext) -> f32 { 1.0 }
+        fn has_capability(&self, name: &str) -> bool { self.capabilities.contains(&name) }
+        fn execute(&self, input: &str, ctx: &SkillContext) -> Response {
+            let wanted = serde_json::json!({ "service": "whatsapp", "name": input, "context": "chats" });
+            if let Ok(reply) = serde_json::from_str::<serde_json::Value>(input) {
+                return Response::Action(serde_json::json!({
+                    "v": 1,
+                    "speak": reply["_ari_reply"]["text"],
+                    "said": ctx.raw_input,
+                    "await_reply": { "context": reply["_ari_reply"]["context"], "sends_by": "whatsapp" },
+                    "find_chat": wanted,
+                }));
+            }
+            Response::Action(serde_json::json!({ "v": 1, "speak": "By phone.", "find_chat": wanted }))
+        }
+    }
+
+    /// An app that sends by WhatsApp alone and finds what it's given.
+    struct App {
+        finds: Result<connected_apps::Found, String>,
+        asked: Mutex<Vec<(String, String)>>,
+    }
+
+    impl ConnectedApps for App {
+        fn sends_by(&self, service: &str) -> bool { service == "whatsapp" }
+        fn find(&self, service: &str, name: &str) -> Result<connected_apps::Found, String> {
+            self.asked.lock().unwrap().push((service.into(), name.into()));
+            self.finds.clone()
+        }
+    }
+
+    fn app(finds: Result<Vec<connected_apps::Chat>, &str>) -> Arc<App> {
+        let finds = finds
+            .map(|chats| connected_apps::Found { chats, complete: true })
+            .map_err(str::to_string);
+        Arc::new(App { finds, asked: Mutex::default() })
+    }
+
+    /// What Ari answers to "Gail!" on a computer with `paired` devices, and
+    /// whether the skill then waits for a reply.
+    fn answer_about_gail(
+        app: Option<Arc<App>>,
+        paired: Vec<DeviceKind>,
+        capabilities: &'static [&'static str],
+    ) -> (serde_json::Value, bool) {
+        let mut engine = Engine::new();
+        engine.register_skill(Box::new(ChatSkill { capabilities }));
+        engine.set_paired_devices(Some(Arc::new(Group(DeviceKind::Computer, paired))));
+        engine.set_connected_apps(app.map(|app| app as Arc<dyn ConnectedApps>));
+        let Response::Action(envelope) = engine.process_input("Gail!") else { panic!("expected an action") };
+        (envelope, engine.has_pending_turn())
+    }
+
+    #[test]
+    fn a_skill_answers_with_the_chats_a_connected_app_finds() {
+        use connected_apps::{Chat, ChatKind};
+        let app = app(Ok(vec![
+            Chat { id: "1".into(), title: "Gail Borg".into(), kind: ChatKind::Person, detail: Some("number ending 3456".into()) },
+            Chat { id: "2".into(), title: "Gail's party".into(), kind: ChatKind::Group, detail: None },
+            Chat { id: "3".into(), title: "Gail".into(), kind: ChatKind::Unknown, detail: None },
+        ]));
+        // Even with a phone there: nobody has to press send this way.
+        let (answer, waiting) = answer_about_gail(Some(app.clone()), vec![DeviceKind::Phone], &["contacts"]);
+        let told: serde_json::Value = serde_json::from_str(answer["speak"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            told,
+            serde_json::json!({
+                "chats": [
+                    { "id": "1", "title": "Gail Borg", "kind": "person", "detail": "number ending 3456" },
+                    { "id": "2", "title": "Gail's party", "kind": "group", "detail": null },
+                    { "id": "3", "title": "Gail", "kind": "unknown", "detail": null },
+                ],
+                "complete": true,
+            })
+        );
+        assert_eq!(answer["said"], "Gail!");
+        assert_eq!(answer.get("find_chat"), None, "it's looked for once");
+        assert!(waiting);
+        assert_eq!(*app.asked.lock().unwrap(), [("whatsapp".to_string(), "gail".to_string())]);
+    }
+
+    #[test]
+    fn with_no_chat_to_go_by_a_skill_s_first_answer_stands_if_a_phone_can_send() {
+        let by_phone = (serde_json::json!({ "v": 1, "speak": "By phone." }), false);
+        let phone = || vec![DeviceKind::Phone];
+        assert_eq!(answer_about_gail(None, vec![], &["contacts"]), by_phone);
+        assert_eq!(answer_about_gail(Some(app(Ok(vec![]))), phone(), &["contacts"]), by_phone);
+        assert_eq!(answer_about_gail(Some(app(Err("Loft is closed."))), phone(), &["contacts"]), by_phone);
+
+        // With no phone, that's the answer.
+        let (answer, _) = answer_about_gail(Some(app(Ok(vec![]))), vec![], &["contacts"]);
+        assert_eq!(answer["speak"], r#"{"chats":[],"complete":true}"#);
+        assert_eq!(
+            answer_about_gail(Some(app(Err("Loft is closed."))), vec![], &["contacts"]),
+            (serde_json::json!({ "v": 1, "speak": "Loft is closed." }), false)
+        );
+    }
+
+    #[test]
+    fn chats_are_only_looked_for_by_a_skill_that_may_read_contacts() {
+        let app = app(Ok(vec![]));
+        let (answer, _) = answer_about_gail(Some(app.clone()), vec![], &["send_message"]);
+        assert_eq!(answer, serde_json::json!({ "v": 1, "speak": "By phone." }));
+        assert_eq!(*app.asked.lock().unwrap(), []);
+    }
+
     #[test]
     fn a_question_about_a_message_that_can_t_go_from_here_isn_t_asked() {
         use DeviceKind::{Computer, Phone};
@@ -7178,6 +7375,7 @@ mod tests {
             let mut engine = Engine::new();
             engine.register_skill(Box::new(ConfirmingSkill));
             engine.set_paired_devices(devices.map(|d| Arc::new(d) as Arc<dyn PairedDevices>));
+            engine.set_connected_apps(Some(app(Ok(vec![]))));
             let (response, _) = engine.process_input_traced(service);
             let Response::Action(envelope) = response else { panic!("expected an action, got {response:?}") };
             (envelope, engine.has_pending_turn())
@@ -7193,6 +7391,7 @@ mod tests {
             (Some(Group(Computer, vec![Computer, Phone])), "sms"),
             (Some(Group(Phone, vec![])), "sms"),
             (Some(Group(Computer, vec![])), "email"),
+            (Some(Group(Computer, vec![])), "whatsapp"),
             (None, "sms"),
         ] {
             assert_eq!(ask(devices, service), (asked.clone(), true), "{service}");

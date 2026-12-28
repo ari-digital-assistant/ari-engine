@@ -113,6 +113,7 @@ mod tests {
             recipient_id: Some("+35699000001".into()),
             recipient_label: Some("Gail Borg".into()),
             delivery: Some("send".into()),
+            chat: None,
         }
     }
 
