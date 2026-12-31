@@ -10,17 +10,13 @@ mod common;
 
 use std::path::PathBuf;
 
-use ari_voice::sherpa::{self, OnlineRecognizer, TransducerFiles, to_float};
-use common::{wav, workspace};
+use ari_voice::sherpa::{OnlineRecognizer, TransducerFiles, to_float};
+use common::{cache, use_host_sherpa, wav};
 
 fn models() -> PathBuf {
     std::env::var_os("ARI_STT_MODELS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join(".cache/ari/stt"))
-}
-
-fn use_host_sherpa() {
-    sherpa::set_library_path(workspace().join("target/voice-native/libsherpa-onnx-c-api.so"));
+        .unwrap_or_else(|| cache().join("stt"))
 }
 
 #[test]

@@ -1,6 +1,6 @@
-//! `libari_voice_native`: the wake engines and the speech check's VAD, in C++
+//! `ari_voice_native`: the wake engines and the speech check's VAD, in C++
 //! under `native/voice/`, opened at run time by its bare name as
-//! `liblitert-lm.so` is. On Android the app ships it next to `libari_ffi.so`;
+//! LiteRT-LM is. On Android the app ships it next to `libari_ffi.so`;
 //! on a host, [`set_library_path`] points at a build from
 //! `native/voice/build-host.sh`.
 //!
@@ -11,6 +11,8 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::OnceLock;
+
+use ari_native::libloading::library_filename;
 
 /// The C interface major version these bindings follow (`ari_voice_native_api_major`).
 const API_MAJOR: i32 = 1;
@@ -25,7 +27,7 @@ type Handle = *mut c_void;
 
 ari_native::c_api! {
     /// The C interface in `ari_voice_native.h`, each field its name without `ari_`.
-    struct Api in "libari_voice_native.so", prefix "ari_" {
+    struct Api in "ari_voice_native", prefix "ari_" {
         voice_native_api_major: fn() -> i32;
         mww_create: fn(*const u8, usize, i32, i32, f32, i32, bool) -> Handle;
         mww_process: fn(Handle, *const i16, usize) -> bool;
@@ -56,24 +58,20 @@ pub fn set_library_path(path: PathBuf) -> bool {
 fn api() -> Result<&'static Api, String> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     API.get_or_init(|| {
-        let name = LIBRARY_PATH
-            .get()
-            .map_or_else(|| "libari_voice_native.so".into(), |p| p.as_os_str().to_owned());
         // SAFETY: loading runs the library's initialisers, which have no
         // preconditions; the version check below comes before any other call.
-        let library = unsafe { ari_native::libloading::Library::new(&name) }
-            .map_err(|e| format!("can't open {}: {e}", name.to_string_lossy()))?;
+        let library = unsafe { ari_native::open(LIBRARY_PATH.get(), library_filename("ari_voice_native")) }?;
         // SAFETY: every major-1 library exports these signatures.
         let api = unsafe { Api::bind(library) }?;
         // SAFETY: no arguments, no preconditions.
         let major = unsafe { (api.voice_native_api_major)() };
         if major != API_MAJOR {
-            return Err(format!("libari_voice_native.so has C API {major}; Ari needs {API_MAJOR}"));
+            return Err(format!("ari_voice_native has C API {major}; Ari needs {API_MAJOR}"));
         }
         // SAFETY: as above.
         let window = unsafe { (api.vad_window_samples)() };
         if window != VAD_WINDOW_SAMPLES {
-            return Err(format!("libari_voice_native.so's VAD takes {window} samples, not {VAD_WINDOW_SAMPLES}"));
+            return Err(format!("ari_voice_native's VAD takes {window} samples, not {VAD_WINDOW_SAMPLES}"));
         }
         Ok(api)
     })

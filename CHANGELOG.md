@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The engine builds and runs on Windows (x86_64, with Visual Studio's C++ tools), voice
+  libraries included: `native/voice/build-host.sh` makes them there from Git Bash. Each
+  native library is opened by the name its system gives it, such as `litert-lm.dll`, and
+  `ari_voice::espeak::LIBRARY` is espeak-ng's, for a host that keeps its own copy.
 - Messages through the paired phone: `ari_runtime::messages::send` has a phone in touch send
   a skill's message, or open it there in the right app, and says what came of it. Of several
   phones, the one whose contacts have the person sends it. A phone answers through

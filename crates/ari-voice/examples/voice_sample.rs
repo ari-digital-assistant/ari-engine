@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use ari_native::libloading::library_filename;
 use ari_voice::espeak;
 use ari_voice::sherpa::{self, VitsFiles, VitsScales};
 use ari_voice::tts::Speaker;
@@ -21,8 +22,8 @@ fn main() -> Result<(), String> {
         return Err("usage: voice_sample <model.onnx> <tokens.txt> <piper config.onnx.json> <out.wav> <text>".into());
     };
     let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/voice-native");
-    sherpa::set_library_path(host.join("libsherpa-onnx-c-api.so"));
-    espeak::set_library_path(host.join("libespeak-ng.so.1"));
+    sherpa::set_library_path(host.join(library_filename("sherpa-onnx-c-api")));
+    espeak::set_library_path(host.join(espeak::LIBRARY));
     espeak::set_data_path(host);
 
     let config: serde_json::Value =

@@ -3,8 +3,8 @@
 //! three times sooner on Medium, twice on Large and 1.7 times on Small, with
 //! the same accuracy (ari-android#52).
 //!
-//! It is reached through its C API, `liblitert-lm.so`, opened at run time
-//! rather than linked: the library has no SONAME, so Android's linker refuses
+//! It is reached through its C API, `liblitert-lm.so` (`litert-lm.dll` on
+//! Windows), opened at run time rather than linked: the library has no SONAME, so Android's linker refuses
 //! any binary linked against its versioned symbols. On Android the app ships
 //! it next to `libari_ffi.so`, where the bare name finds it; elsewhere the
 //! host names the file with [`set_library_path`], or it has to be on the
@@ -18,6 +18,8 @@
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, OnceLock};
+
+use ari_native::libloading::library_filename;
 
 use crate::{Accelerator, Generation};
 
@@ -50,7 +52,7 @@ type StreamCallback = unsafe extern "C" fn(data: *mut c_void, chunk: *const c_vo
 
 ari_native::c_api! {
     /// LiteRT-LM's C API, each field its C name without the `litert_lm_` prefix.
-    struct Api in "liblitert-lm.so", prefix "litert_lm_" {
+    struct Api in "litert-lm", prefix "litert_lm_" {
     get_api_version: fn(*mut c_int, *mut c_int, *mut c_int) -> Status;
     get_last_error_message: fn() -> *const c_char;
     engine_settings_create: fn(*const c_char, *const c_char, *const c_char, *const c_char, *mut Handle) -> Status;
@@ -100,20 +102,16 @@ pub fn set_library_path(path: PathBuf) -> bool {
 fn api() -> Result<&'static Api, String> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     API.get_or_init(|| {
-        let name = LIBRARY_PATH
-            .get()
-            .map_or_else(|| "liblitert-lm.so".into(), |p| p.as_os_str().to_owned());
         // SAFETY: loading runs the library's initialisers, which have no
         // preconditions; the version check below comes before any other call.
-        let library = unsafe { ari_native::libloading::Library::new(&name) }
-            .map_err(|e| format!("can't open {}: {e}", name.to_string_lossy()))?;
+        let library = unsafe { ari_native::open(LIBRARY_PATH.get(), library_filename("litert-lm")) }?;
         // SAFETY: every major-1 library exports these signatures.
         let api = unsafe { Api::bind(library) }?;
         let (mut major, mut minor, mut patch) = (0, 0, 0);
         // SAFETY: three valid out-pointers.
         api.check("get_api_version", unsafe { (api.get_api_version)(&mut major, &mut minor, &mut patch) })?;
         if major != API_MAJOR {
-            return Err(format!("liblitert-lm.so has C API {major}.{minor}.{patch}; Ari needs {API_MAJOR}.x"));
+            return Err(format!("litert-lm has C API {major}.{minor}.{patch}; Ari needs {API_MAJOR}.x"));
         }
         Ok(api)
     })

@@ -3,13 +3,52 @@
 //! [`c_api!`], which loads every function it names together, so a library
 //! missing one fails as a whole when it is opened rather than at the first call.
 
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
 pub use libloading;
+use libloading::Library;
+
+/// Opens the library at `path`, or without one the library the loader finds
+/// by `file_name`. The error names the file and says why it wouldn't open.
+///
+/// # Safety
+///
+/// As for [`Library::new`]: opening a library runs its initialisers.
+pub unsafe fn open(path: Option<&PathBuf>, file_name: OsString) -> Result<Library, String> {
+    // SAFETY: the caller vouches for the library.
+    let library = match path {
+        Some(path) => unsafe { open_at(path) },
+        None => unsafe { Library::new(&file_name) },
+    };
+    library.map_err(|e| {
+        let file = path.map_or(file_name.as_os_str(), |p| p.as_os_str());
+        format!("can't open {}: {e}", file.to_string_lossy())
+    })
+}
+
+#[cfg(not(windows))]
+unsafe fn open_at(path: &Path) -> Result<Library, libloading::Error> {
+    // SAFETY: the caller vouches for the library.
+    unsafe { Library::new(path) }
+}
+
+/// Takes the libraries it needs from its own folder too. Windows would look
+/// beside the program and then in System32, which has an older ONNX Runtime.
+#[cfg(windows)]
+unsafe fn open_at(path: &Path) -> Result<Library, libloading::Error> {
+    use libloading::os::windows;
+    // The flag needs a full path with no forward slashes.
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    // SAFETY: the caller vouches for the library.
+    unsafe { windows::Library::load_with_flags(&path, windows::LOAD_WITH_ALTERED_SEARCH_PATH) }.map(Into::into)
+}
 
 /// Declares a library's C functions and loads them all at once.
 ///
 /// ```ignore
 /// ari_native::c_api! {
-///     struct Api in "liblitert-lm.so", prefix "litert_lm_" {
+///     struct Api in "litert-lm", prefix "litert_lm_" {
 ///         engine_delete: fn(*mut c_void);
 ///     }
 /// }

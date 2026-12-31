@@ -1,0 +1,3 @@
+# Windows' git would turn every line ending into CRLF, which tests and the prompts
+# built into the engine would then carry.
+* text=auto eol=lf

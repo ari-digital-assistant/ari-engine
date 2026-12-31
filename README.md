@@ -57,17 +57,18 @@ cargo test --workspace
 ```
 
 `ari-voice`'s tests run the wake engines, which are C++ in `native/voice/`.
-Build them for your machine first (Linux x86_64, with cmake and clang; it
-fetches TFLite Micro and ONNX Runtime the first time):
+Build them for your machine first; it fetches TFLite Micro and ONNX Runtime the
+first time. That takes cmake and clang on Linux (x86_64), or cmake and Visual
+Studio's C++ tools on Windows (x86_64), where it runs in Git Bash:
 
 ```bash
 native/voice/build-host.sh
 ```
 
-`ari-llm` opens LiteRT-LM's `liblitert-lm.so` at run time rather than linking
-it, so building needs nothing of its own; running an on-device model needs the
-library on the loader's path. Cross-compiling for Android needs only the NDK's
-compilers, which Gradle's Rust plugin sets up.
+`ari-llm` opens LiteRT-LM's `liblitert-lm.so` (`litert-lm.dll` on Windows) at
+run time rather than linking it, so building needs nothing of its own; running
+an on-device model needs the library on the loader's path. Cross-compiling for
+Android needs only the NDK's compilers, which Gradle's Rust plugin sets up.
 
 If `cmake` is not installed system-wide, the Android SDK ships one — put it on
 `PATH` rather than installing a second:
@@ -98,9 +99,9 @@ cargo run -p ari-cli -- --debug "what is 12 times 7"   # scoring trace on stderr
 
 Give it no utterance and it reads one per line from stdin. `--extra-skill-dir`
 sideloads a skill directory, `--llm-model <path>` wires up the on-device
-fallback (a `.litertlm` or `.task` file, with `liblitert-lm.so` on
-`LD_LIBRARY_PATH`), and `ari install` / `list` / `check-updates` / `update` drive the
-skill store. `cargo run -p ari-cli -- --help` has the rest.
+fallback (a `.litertlm` or `.task` file, with LiteRT-LM's library on
+`LD_LIBRARY_PATH`, or `PATH` on Windows), and `ari install` / `list` /
+`check-updates` / `update` drive the skill store. `cargo run -p ari-cli -- --help` has the rest.
 
 ## How the frontends use it
 

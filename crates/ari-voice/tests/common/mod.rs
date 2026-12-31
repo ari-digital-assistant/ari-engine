@@ -4,20 +4,30 @@
 
 use std::path::{Path, PathBuf};
 
-use ari_voice::native;
+use ari_native::libloading::library_filename;
+use ari_voice::{native, sherpa};
 
 pub fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 pub fn use_host_library() {
-    let library = workspace().join("target/voice-native/libari_voice_native.so");
+    let library = workspace().join("target/voice-native").join(library_filename("ari_voice_native"));
     assert!(
         library.exists(),
         "{} is missing: run native/voice/build-host.sh first",
         library.display()
     );
     native::set_library_path(library);
+}
+
+pub fn use_host_sherpa() {
+    sherpa::set_library_path(workspace().join("target/voice-native").join(library_filename("sherpa-onnx-c-api")));
+}
+
+/// Where models downloaded for the ignored tests are kept: `~/.cache/ari`.
+pub fn cache() -> PathBuf {
+    std::env::home_dir().unwrap().join(".cache/ari")
 }
 
 pub fn asset(name: &str) -> Result<Vec<u8>, String> {

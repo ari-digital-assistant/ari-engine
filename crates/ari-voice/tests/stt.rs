@@ -15,7 +15,7 @@ use ari_voice::cloud_stt::CloudSttService;
 use ari_voice::pipeline::{LogLevel, VoiceHost, VoicePipeline};
 use ari_voice::stt::{ListenParams, SttError, SttEvent, SttModelSpec};
 use ari_voice::wake_log::WakeLog;
-use common::{asset, use_host_library, wav, workspace};
+use common::{asset, cache, use_host_library, use_host_sherpa, wav, workspace};
 
 const READ: usize = 480;
 const READ_MS: i64 = 30;
@@ -52,7 +52,7 @@ struct Run {
 
 fn pipeline() -> Run {
     use_host_library();
-    ari_voice::sherpa::set_library_path(workspace().join("target/voice-native/libsherpa-onnx-c-api.so"));
+    use_host_sherpa();
     let dir = tempfile::tempdir().unwrap();
     let host = Arc::new(Host::default());
     let clock = Arc::new(AtomicI64::new(1_000_000));
@@ -218,7 +218,7 @@ fn a_quiet_wake_that_hears_nothing_gives_up_untranscribed() {
 fn kroko() -> SttModelSpec {
     let models = std::env::var_os("ARI_STT_MODELS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join(".cache/ari/stt"));
+        .unwrap_or_else(|| cache().join("stt"));
     SttModelSpec {
         id: "kroko-2025-08-06".into(),
         model_type: "zipformer2".into(),

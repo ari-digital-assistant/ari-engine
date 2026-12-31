@@ -110,8 +110,8 @@ it. A wake goes back to the frontend through `FfiVoiceHost::wake_detected`, and
 every wake, drop and listening spell goes into the wake log. The frontend
 decides whether it can show itself, then starts a turn with `start_turn`.
 
-The engines are C++ in `native/voice/`, built as `libari_voice_native.so` and
-opened at run time: openWakeWord on ONNX Runtime for `hey_ari_oww` (the
+The engines are C++ in `native/voice/`, built as `libari_voice_native.so`
+(`ari_voice_native.dll` on Windows) and opened at run time: openWakeWord on ONNX Runtime for `hey_ari_oww` (the
 default), microWakeWord on TFLite Micro for `ok_ari` and `hey_jarvis`, and
 Silero VAD for the speech check. The models and their licences are in
 `assets/voice/`; the frontend reads them and hands the engine the bytes. User

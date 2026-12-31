@@ -16,7 +16,8 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    # windows: where the Windows work goes until it's ready for main.
+    branches: [main, windows]
   pull_request:
   workflow_dispatch: {}
 
@@ -29,7 +30,14 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Check out ari-engine
         uses: actions/checkout@v5
@@ -48,11 +56,11 @@ jobs:
       # tests look. Yes, this means an ari-skills manifest change can turn this
       # red with no engine commit. That is the point of the oracle.
       - name: Check out ari-skills (the keyword oracle's manifests)
-        run: git clone --depth 1 https://github.com/ari-digital-assistant/ari-skills.git "$(dirname "$GITHUB_WORKSPACE")/ari-skills"
+        run: git clone --depth 1 https://github.com/ari-digital-assistant/ari-skills.git ../ari-skills
 
       # ari-voice's parity tests run the wake engines and the VAD through
-      # libari_voice_native, so it is built for the runner first. The runner
-      # images carry cmake and clang.
+      # ari_voice_native, so it is built for the runner first. The runner
+      # images carry cmake, and clang or Visual Studio.
       - name: Build the voice engines for the runner
         run: native/voice/build-host.sh
 

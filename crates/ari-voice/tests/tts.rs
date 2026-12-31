@@ -12,16 +12,15 @@ mod common;
 use std::path::PathBuf;
 
 use ari_voice::espeak::{self, phonemize};
-use ari_voice::sherpa;
 use ari_voice::tts_voices::{self, CORI};
-use common::workspace;
+use common::{cache, use_host_sherpa, workspace};
 
 fn use_host_build() {
     let dir = workspace().join("target/voice-native");
-    assert!(dir.join("libespeak-ng.so.1").exists(), "run native/voice/build-host.sh first");
-    espeak::set_library_path(dir.join("libespeak-ng.so.1"));
-    espeak::set_data_path(dir.clone());
-    sherpa::set_library_path(dir.join("libsherpa-onnx-c-api.so"));
+    assert!(dir.join(espeak::LIBRARY).exists(), "run native/voice/build-host.sh first");
+    espeak::set_library_path(dir.join(espeak::LIBRARY));
+    espeak::set_data_path(dir);
+    use_host_sherpa();
 }
 
 #[test]
@@ -57,7 +56,7 @@ fn an_unknown_voice_is_an_error() {
 fn voices() -> PathBuf {
     std::env::var_os("ARI_TTS_VOICES")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join(".cache/ari/tts"))
+        .unwrap_or_else(|| cache().join("tts"))
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! sherpa-onnx's C API, `libsherpa-onnx-c-api.so`, opened at run time like
+//! sherpa-onnx's C API, `sherpa-onnx-c-api`, opened at run time like
 //! the other native libraries: on Android the app ships it inside sherpa's AAR,
 //! and a host points at a copy with [`set_library_path`].
 //!
@@ -24,6 +24,8 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 
+use ari_native::libloading::library_filename;
+
 /// The sherpa-onnx release whose C API [`sys`] was generated from, and which
 /// the app ships (`sherpa-onnx-2.0.1.aar`).
 pub const SHERPA_VERSION: &str = "2.0.1";
@@ -42,7 +44,7 @@ type Progress = Option<unsafe extern "C" fn(*const f32, i32, f32, *mut c_void) -
 
 ari_native::c_api! {
     /// The parts of `c-api.h` Ari uses, each field its name without `SherpaOnnx`.
-    struct Api in "libsherpa-onnx-c-api.so", prefix "SherpaOnnx" {
+    struct Api in "sherpa-onnx-c-api", prefix "SherpaOnnx" {
         GetVersionStr: fn() -> *const c_char;
         CreateOnlineRecognizer: fn(*const sys::SherpaOnnxOnlineRecognizerConfig) -> *const OnlineRec;
         DestroyOnlineRecognizer: fn(*const OnlineRec);
@@ -81,13 +83,9 @@ pub fn set_library_path(path: PathBuf) -> bool {
 fn api() -> Result<&'static Api, String> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     API.get_or_init(|| {
-        let name = LIBRARY_PATH
-            .get()
-            .map_or_else(|| "libsherpa-onnx-c-api.so".into(), |p| p.as_os_str().to_owned());
         // SAFETY: loading runs the library's initialisers, which have no
         // preconditions; the version check comes before any other call.
-        let library = unsafe { ari_native::libloading::Library::new(&name) }
-            .map_err(|e| format!("can't open {}: {e}", name.to_string_lossy()))?;
+        let library = unsafe { ari_native::open(LIBRARY_PATH.get(), library_filename("sherpa-onnx-c-api")) }?;
         // SAFETY: every sherpa-onnx C API exports these names; the version
         // below decides whether their structs match ours.
         let api = unsafe { Api::bind(library) }?;
@@ -95,7 +93,7 @@ fn api() -> Result<&'static Api, String> {
         let version = unsafe { CStr::from_ptr((api.GetVersionStr)()) }.to_string_lossy().into_owned();
         if version != SHERPA_VERSION {
             return Err(format!(
-                "libsherpa-onnx-c-api.so is sherpa-onnx {version}; Ari's bindings are for {SHERPA_VERSION}"
+                "sherpa-onnx-c-api is sherpa-onnx {version}; Ari's bindings are for {SHERPA_VERSION}"
             ));
         }
         Ok(api)

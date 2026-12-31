@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22.1)
 
-# libari_voice_native: Ari's wake engines and the speech check's VAD behind one
+# ari_voice_native: Ari's wake engines and the speech check's VAD behind one
 # C interface (ari_voice_native.h), which ari-voice opens at run time. Built by
 # each frontend's own toolchain: Android's externalNativeBuild points here, and
 # build-host.sh builds it for the machine running cargo test.
@@ -18,8 +18,24 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 # Global optimization flags (applied to all targets including fetched dependencies)
-add_compile_options(-O3 -ffunction-sections -fdata-sections)
-add_link_options(-Wl,--gc-sections)
+if(MSVC)
+    # Release is already optimised with unused functions left out. M_PI needs
+    # asking for, and windows.h defines a min and max that break std's.
+    add_compile_options(/utf-8)
+    add_compile_definitions(_USE_MATH_DEFINES NOMINMAX)
+    set(THIRD_PARTY_OPTIONS /fp:fast)
+else()
+    add_compile_options(-O3 -ffunction-sections -fdata-sections)
+    add_link_options(-Wl,--gc-sections)
+    set(THIRD_PARTY_OPTIONS
+        -Wno-unused-parameter
+        -Wno-sign-compare
+        -Wno-missing-field-initializers
+        -Wno-unused-variable
+        -Wno-unused-function
+        -ffast-math  # Safe in the frontend: we use FIXED_POINT=16
+    )
+endif()
 
 include(FetchContent)
 
@@ -154,12 +170,7 @@ target_compile_definitions(tflite_micro_frontend PUBLIC
     FIXED_POINT=16
 )
 
-# Suppress warnings from third-party code
-target_compile_options(tflite_micro_frontend PRIVATE
-    -Wno-unused-parameter
-    -Wno-sign-compare
-    -ffast-math  # Fast floating-point (safe: we use FIXED_POINT=16)
-)
+target_compile_options(tflite_micro_frontend PRIVATE ${THIRD_PARTY_OPTIONS})
 
 # ------------------------------------------------------------------------------
 # TFLite Micro Interpreter static library
@@ -279,18 +290,10 @@ target_compile_definitions(tflite_micro_interpreter PUBLIC
     TF_LITE_DISABLE_X86_NEON
 )
 
-# Suppress warnings from third-party code
-target_compile_options(tflite_micro_interpreter PRIVATE
-    -Wno-unused-parameter
-    -Wno-sign-compare
-    -Wno-missing-field-initializers
-    -Wno-unused-variable
-    -Wno-unused-function
-    -ffast-math
-)
+target_compile_options(tflite_micro_interpreter PRIVATE ${THIRD_PARTY_OPTIONS})
 
 # ------------------------------------------------------------------------------
-# libari_voice_native
+# ari_voice_native
 # ------------------------------------------------------------------------------
 add_library(ari_voice_native SHARED
     ari_voice_native.cpp
@@ -309,7 +312,7 @@ target_include_directories(ari_voice_native PRIVATE
 target_link_libraries(ari_voice_native
     tflite_micro_frontend
     tflite_micro_interpreter
-    dl
+    ${CMAKE_DL_LIBS}
 )
 
 if(ANDROID)
@@ -321,32 +324,43 @@ endif()
 # ------------------------------------------------------------------------------
 # Android loads the libsherpa-onnx-c-api.so and libonnxruntime.so sherpa-onnx's
 # AAR ships, and both the wake engines and speech-to-text run on that one ONNX
-# Runtime. A laptop or CI runner has neither, so the host build fetches the
-# same release's Linux build, the sherpa-onnx-core wheel on PyPI, and puts its
-# two libraries next to libari_voice_native.so, where $ORIGIN finds them. One
-# process can hold only one libonnxruntime.so, so this is the only one.
+# Runtime. A computer or CI runner has neither, so the host build fetches the
+# same release's build for its system, the sherpa-onnx-core wheel on PyPI, and
+# puts its two libraries next to ours, where $ORIGIN finds them on Linux and
+# OrtLoader.cpp looks on Windows. One process can hold only one ONNX Runtime,
+# so this is the only one.
 if(NOT ANDROID)
-    if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"))
-        message(FATAL_ERROR "Host builds of libari_voice_native are Linux x86_64 only so far")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+        set(SHERPA_WHEEL https://files.pythonhosted.org/packages/9a/4e/d946cc081864c8c242e787a73dd2ea61f861445f3d4207787d873e4dc65d/sherpa_onnx_core-2.0.1-py3-none-manylinux2014_x86_64.whl)
+        set(SHERPA_SHA256 f4ee0ab91c4ae596e0e49d7de32522a946295e038a652f1c1884d89014ee4ec2)
+        set(SHERPA_LIBRARIES libsherpa-onnx-c-api.so libonnxruntime.so)
+        set(ESPEAK_LIBRARY lib/libespeak-ng.so.1)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "AMD64")
+        set(SHERPA_WHEEL https://files.pythonhosted.org/packages/68/ea/8f02cc34c19d956697dda2f2c470c14cd6b7af77f3ae855c514a86039b68/sherpa_onnx_core-2.0.1-py3-none-win_amd64.whl)
+        set(SHERPA_SHA256 08890e9ea23ed2f59f81d5840c63b6b5cc8674d0f6e48d9069126a848aa0e022)
+        set(SHERPA_LIBRARIES sherpa-onnx-c-api.dll onnxruntime.dll)
+        set(ESPEAK_LIBRARY bin/espeak-ng.dll)
+    else()
+        message(FATAL_ERROR "Host builds of ari_voice_native are for Linux and Windows on x86_64 only so far")
     endif()
     FetchContent_Declare(
         sherpa_onnx_host
-        URL https://files.pythonhosted.org/packages/9a/4e/d946cc081864c8c242e787a73dd2ea61f861445f3d4207787d873e4dc65d/sherpa_onnx_core-2.0.1-py3-none-manylinux2014_x86_64.whl
-        URL_HASH SHA256=f4ee0ab91c4ae596e0e49d7de32522a946295e038a652f1c1884d89014ee4ec2
+        URL ${SHERPA_WHEEL}
+        URL_HASH SHA256=${SHERPA_SHA256}
         DOWNLOAD_NAME sherpa_onnx_core-2.0.1.zip
     )
     FetchContent_MakeAvailable(sherpa_onnx_host)
     set_target_properties(ari_voice_native PROPERTIES BUILD_RPATH "$ORIGIN")
     add_custom_command(TARGET ari_voice_native POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${sherpa_onnx_host_SOURCE_DIR}/sherpa_onnx/lib/libsherpa-onnx-c-api.so
-            ${sherpa_onnx_host_SOURCE_DIR}/sherpa_onnx/lib/libonnxruntime.so
+            ${SHERPA_LIBRARIES}
             $<TARGET_FILE_DIR:ari_voice_native>
+        WORKING_DIRECTORY ${sherpa_onnx_host_SOURCE_DIR}/sherpa_onnx/lib
     )
 
     # espeak-ng, which turns text into the phonemes a Piper voice speaks:
     # sherpa-onnx stopped doing that itself in 2.0. ari-voice opens
-    # libespeak-ng.so.1 at run time and needs 1.53's
+    # it at run time and needs 1.53's
     # espeak_TextToPhonemesWithTerminator, which tells it the punctuation that
     # ended each clause, so this is 1.53.0's release commit, which isn't
     # tagged yet. Its own build, apart from ours: it compiles its
@@ -379,7 +393,7 @@ if(NOT ANDROID)
         espeak_ng_host beside_ours
         DEPENDEES install
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            <INSTALL_DIR>/lib/libespeak-ng.so.1
+            <INSTALL_DIR>/${ESPEAK_LIBRARY}
             ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             <INSTALL_DIR>/share/espeak-ng-data

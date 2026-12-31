@@ -12,7 +12,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(__GNUC__)
+#if defined(_WIN32)
+#define ARI_VOICE_EXPORT __declspec(dllexport)
+#elif defined(__GNUC__)
 #define ARI_VOICE_EXPORT __attribute__((visibility("default")))
 #else
 #define ARI_VOICE_EXPORT

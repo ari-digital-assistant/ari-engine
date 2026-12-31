@@ -1,4 +1,4 @@
-//! espeak-ng's phonemizer, `libespeak-ng.so.1`, opened at run time like the
+//! espeak-ng's phonemizer, [`LIBRARY`], opened at run time like the
 //! other native libraries. It turns text into the IPA phonemes a Piper voice
 //! speaks, as Piper's own piper-phonemize does: sherpa-onnx stopped doing it
 //! itself in 2.0. A host points at a copy with [`set_library_path`] and at its
@@ -16,9 +16,12 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+/// The library's file name.
+pub const LIBRARY: &str = if cfg!(windows) { "espeak-ng.dll" } else { "libespeak-ng.so.1" };
+
 ari_native::c_api! {
     /// The parts of `speak_lib.h` Ari uses, each field its name without `espeak_`.
-    struct Api in "libespeak-ng.so.1", prefix "espeak_" {
+    struct Api in "espeak-ng", prefix "espeak_" {
         Initialize: fn(c_int, c_int, *const c_char, c_int) -> c_int;
         SetVoiceByName: fn(*const c_char) -> c_int;
         TextToPhonemesWithTerminator: fn(*mut *const c_void, c_int, c_int, *mut c_int) -> *const c_char;
@@ -89,11 +92,9 @@ fn espeak() -> Result<&'static Mutex<Espeak>, String> {
     static ESPEAK: OnceLock<Result<Mutex<Espeak>, String>> = OnceLock::new();
     ESPEAK
         .get_or_init(|| {
-            let name = LIBRARY_PATH.get().map_or_else(|| "libespeak-ng.so.1".into(), |p| p.as_os_str().to_owned());
             // SAFETY: loading runs the library's initialisers, which have no
             // preconditions.
-            let library = unsafe { ari_native::libloading::Library::new(&name) }
-                .map_err(|e| format!("can't open {}: {e}", name.to_string_lossy()))?;
+            let library = unsafe { ari_native::open(LIBRARY_PATH.get(), LIBRARY.into()) }?;
             // SAFETY: espeak-ng's C API exports these names with these
             // signatures; a library before 1.53 lacks the last and is refused.
             let api = unsafe { Api::bind(library) }?;

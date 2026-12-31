@@ -356,7 +356,8 @@ fn print_usage() {
     eprintln!("  --no-host-capabilities           grant the empty capability set; any skill with");
     eprintln!("                                   declared capabilities will be rejected at load.");
     eprintln!("  --llm-model <path>               load a .litertlm or .task model for the LLM");
-    eprintln!("                                   fallback (needs liblitert-lm.so on LD_LIBRARY_PATH).");
+    eprintln!("                                   fallback (needs LiteRT-LM's library on");
+    eprintln!("                                   LD_LIBRARY_PATH, or PATH on Windows).");
     eprintln!("                                   when loaded, unmatched input is sent to the model");
     eprintln!("                                   for skill rerouting or direct QA before giving up.");
     eprintln!("  --storage-dir <path>             directory used for the WASM storage_kv per-skill");
