@@ -114,6 +114,7 @@ mod tests {
             recipient_label: Some("Gail Borg".into()),
             delivery: Some("send".into()),
             chat: None,
+            detour: None,
         }
     }
 

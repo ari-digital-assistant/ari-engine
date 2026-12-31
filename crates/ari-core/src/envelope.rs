@@ -258,6 +258,8 @@ pub struct NavigateAction {
 /// promise: what actually happens is up to the app that sends it.
 /// `recipient_label` is only for saying back; `recipient_id` addresses it.
 /// `chat` is one the skill was given from a connected app, which sends it.
+/// `detour` is the engine's: why a connected app isn't, to say once the phone
+/// has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageAction {
     pub text: String,
@@ -266,6 +268,7 @@ pub struct MessageAction {
     pub recipient_label: Option<String>,
     pub delivery: Option<String>,
     pub chat: Option<String>,
+    pub detour: Option<String>,
 }
 
 /// A reply into a conversation with a live notification. No recipient
@@ -342,6 +345,7 @@ impl PresentationEnvelope {
                     recipient_label: string(m, "recipient_label"),
                     delivery: string(m, "delivery"),
                     chat: string(m, "chat"),
+                    detour: string(m, "detour"),
                 })
             }),
             unsendable: string(o, "unsendable"),
@@ -1084,10 +1088,13 @@ mod tests {
                 recipient_label: Some("Mario".into()),
                 delivery: Some("compose".into()),
                 chat: None,
+                detour: None,
             }
         );
         let through_an_app = parse(r#"{"v":1,"message":{"text":"on my way","chat":"[\"whatsapp\",\"1@c.us\"]"}}"#);
         assert_eq!(through_an_app.message.unwrap().chat.as_deref(), Some(r#"["whatsapp","1@c.us"]"#));
+        let by_phone = parse(r#"{"v":1,"message":{"text":"on my way","detour":"Loft is closed."}}"#);
+        assert_eq!(by_phone.message.unwrap().detour.as_deref(), Some("Loft is closed."));
         let bare = parse(r#"{"v":1,"message":{"text":"on my way"}}"#).message.unwrap();
         assert_eq!((bare.service, bare.recipient_id, bare.recipient_label, bare.delivery), (None, None, None, None));
         assert_eq!(parse(r#"{"v":1,"message":{"service":"whatsapp","recipient_label":"Mario"}}"#).message, None);

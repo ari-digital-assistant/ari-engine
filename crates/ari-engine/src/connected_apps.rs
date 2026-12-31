@@ -52,12 +52,23 @@ impl Found {
     }
 }
 
+/// Why an app can't say who goes by a name, worded for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    /// To say when nothing else can send the message.
+    pub alone: String,
+    /// To say after what became of it on a paired phone.
+    pub by_phone: String,
+}
+
 /// The connected apps, as the engine asks for them, on the way to a message
 /// the user asked for.
 pub trait ConnectedApps: Send + Sync {
     /// Whether one of them sends messages by `service`.
     fn sends_by(&self, service: &str) -> bool;
-    /// The chats on `service` that go by `name`, or why there's no telling,
-    /// to say to the user. Blocks for up to 45 seconds.
-    fn find(&self, service: &str, name: &str) -> Result<Found, String>;
+    /// The chats on `service` that go by `name`. Blocks for up to 45 seconds.
+    fn find(&self, service: &str, name: &str) -> Result<Found, Refused>;
+    /// Why a message goes by phone when [`Self::find`] found nobody, as
+    /// [`Refused::by_phone`].
+    fn no_chat(&self) -> String;
 }

@@ -30,8 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its answer, and hears which chats go by that name if a connected app sends by that
   service. If none does, its answer stands, so the same skill works on an engine without
   this. It also stands when the app has no such chat and the answer is a message, or a
-  question on the way to one, that a paired phone may send. A message to one of those
-  chats carries it as `chat`.
+  question on the way to one, that a paired phone may send. The message then says why the
+  app isn't sending it, as `detour`. A message to one of those chats carries it as `chat`.
 - A skill's question can name the messaging service it leads to sending by, as `sends_by` in
   `await_reply`. On a computer with no phone paired, a service that needs one and that no
   connected app sends by isn't asked about: the envelope carries `unsendable` with the

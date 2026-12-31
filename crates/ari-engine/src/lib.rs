@@ -637,6 +637,13 @@ fn unsendable(
     (!sendable).then(|| service.to_string())
 }
 
+/// Have the message in `action` say `why` it goes by phone.
+fn explain_detour(action: &mut serde_json::Value, why: String) {
+    if let Some(message) = action.get_mut("message").and_then(|m| m.as_object_mut()) {
+        message.insert("detour".to_string(), why.into());
+    }
+}
+
 fn has_phone(devices: &dyn PairedDevices) -> bool {
     devices.paired().iter().any(|d| d.kind == DeviceKind::Phone)
 }
@@ -2620,12 +2627,17 @@ impl Engine {
             && self.paired_devices.as_deref().is_some_and(has_phone);
         let found = match apps.find(service, name) {
             Ok(found) => found,
-            Err(reason) => {
-                self.log(LogLevel::Warn, &format!("no looking for a chat on {service}: {reason}"));
-                return (!by_phone).then(|| Response::Action(serde_json::json!({ "v": 1, "speak": reason })));
+            Err(refused) => {
+                self.log(LogLevel::Warn, &format!("no looking for a chat on {service}: {}", refused.alone));
+                if by_phone {
+                    explain_detour(action, refused.by_phone);
+                    return None;
+                }
+                return Some(Response::Action(serde_json::json!({ "v": 1, "speak": refused.alone })));
             }
         };
         if found.chats.is_empty() && by_phone {
+            explain_detour(action, apps.no_chat());
             return None;
         }
         let ctx = SkillContext { raw_input: user.to_string(), ..self.ctx.clone() };
@@ -7288,22 +7300,23 @@ mod tests {
 
     /// An app that sends by WhatsApp alone and finds what it's given.
     struct App {
-        finds: Result<connected_apps::Found, String>,
+        finds: Result<connected_apps::Found, connected_apps::Refused>,
         asked: Mutex<Vec<(String, String)>>,
     }
 
     impl ConnectedApps for App {
         fn sends_by(&self, service: &str) -> bool { service == "whatsapp" }
-        fn find(&self, service: &str, name: &str) -> Result<connected_apps::Found, String> {
+        fn find(&self, service: &str, name: &str) -> Result<connected_apps::Found, connected_apps::Refused> {
             self.asked.lock().unwrap().push((service.into(), name.into()));
             self.finds.clone()
         }
+        fn no_chat(&self) -> String { "Loft has no such chat.".into() }
     }
 
     fn app(finds: Result<Vec<connected_apps::Chat>, &str>) -> Arc<App> {
         let finds = finds
             .map(|chats| connected_apps::Found { chats, complete: true })
-            .map_err(str::to_string);
+            .map_err(|why| connected_apps::Refused { alone: why.into(), by_phone: format!("By phone: {why}") });
         Arc::new(App { finds, asked: Mutex::default() })
     }
 
@@ -7368,10 +7381,14 @@ mod tests {
         const MAY: &[&str] = &["contacts", "send_message"];
         let phone = || vec![DeviceKind::Phone];
         let closed = || Some(app(Err("Loft is closed.")));
-        let stands = (by_phone(), false);
-        assert_eq!(answer_about_gail(None, vec![], MAY), stands);
-        assert_eq!(answer_about_gail(Some(app(Ok(vec![]))), phone(), MAY), stands);
-        assert_eq!(answer_about_gail(closed(), phone(), MAY), stands);
+        let because = |why: &str| {
+            let mut answer = by_phone();
+            answer["message"]["detour"] = why.into();
+            (answer, false)
+        };
+        assert_eq!(answer_about_gail(None, vec![], MAY), (by_phone(), false));
+        assert_eq!(answer_about_gail(Some(app(Ok(vec![]))), phone(), MAY), because("Loft has no such chat."));
+        assert_eq!(answer_about_gail(closed(), phone(), MAY), because("By phone: Loft is closed."));
 
         // With no phone, or nothing for one to do, that's the answer.
         let says_why = (serde_json::json!({ "v": 1, "speak": "Loft is closed." }), false);
