@@ -367,6 +367,9 @@ if(NOT ANDROID)
     # dictionaries with the espeak-ng it has just built. Only the phonemizer
     # is wanted, so nothing that makes sound is built.
     include(ExternalProject)
+    if(MSVC)
+        set(ESPEAK_FLAGS " /FI\"${CMAKE_CURRENT_SOURCE_DIR}/espeak_msvc.h\"")
+    endif()
     ExternalProject_Add(
         espeak_ng_host
         URL https://github.com/espeak-ng/espeak-ng/archive/ba5caab863c3ff167cbeb2c248241e72685e740d.tar.gz
@@ -375,6 +378,8 @@ if(NOT ANDROID)
         CMAKE_ARGS
             -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
             -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+            "-DCMAKE_C_FLAGS=${CMAKE_C_FLAGS}${ESPEAK_FLAGS}"
+            "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}${ESPEAK_FLAGS}"
             -DCMAKE_BUILD_TYPE=Release
             -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
             -DCMAKE_INSTALL_LIBDIR=lib
