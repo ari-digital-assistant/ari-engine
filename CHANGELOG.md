@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Skills can use plain http with a server on the home network that goes by a bare name,
+  such as `http://homeassistant:8123`, as they could with a private IP address, `.local` or
+  `.lan`.
 - Messages through the paired phone: `ari_runtime::messages::send` has a phone in touch send
   a skill's message, or open it there in the right app, and says what came of it. Of several
   phones, the one whose contacts have the person sends it. A phone answers through
