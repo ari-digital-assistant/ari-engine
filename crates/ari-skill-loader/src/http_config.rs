@@ -33,8 +33,9 @@ pub struct HttpConfig {
     /// the skill.
     pub user_agent: String,
     /// When true, plain-`http` requests are permitted **only** to private,
-    /// loopback, or `.local`/`.lan` hosts (a LAN Home Assistant is almost
-    /// always `http://homeassistant.local:8123` or `http://<rfc1918-ip>:8123`).
+    /// loopback, `.local`/`.lan` or bare-name hosts (a LAN Home Assistant is
+    /// almost always `http://homeassistant.local:8123`,
+    /// `http://homeassistant:8123` or `http://<rfc1918-ip>:8123`).
     /// Plain http to any public host is still rejected. HTTPS is unaffected.
     pub allow_http_to_private_hosts: bool,
 }
@@ -84,8 +85,8 @@ impl HttpConfig {
     /// Whether the skill is allowed to fetch this URL. HTTPS is allowed if
     /// `https` is in `allowed_schemes`. Plain `http` is allowed if it's in
     /// `allowed_schemes` (test/permissive mode) OR
-    /// `allow_http_to_private_hosts` is set and the host is private/loopback/
-    /// `.local`. Any other scheme must be explicitly in `allowed_schemes`.
+    /// `allow_http_to_private_hosts` is set and the host is on the home
+    /// network. Any other scheme must be explicitly in `allowed_schemes`.
     pub fn allows_url(&self, url: &url::Url) -> bool {
         match url.scheme() {
             "https" => self.allows_scheme("https"),
@@ -107,8 +108,10 @@ impl HttpConfig {
                 ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00
             }
             Some(url::Host::Domain(d)) => {
+                // A name without a dot, `localhost` included, is one the
+                // network's own router or hosts file gives out.
                 let d = d.to_ascii_lowercase();
-                d == "localhost" || d.ends_with(".local") || d.ends_with(".lan")
+                !d.contains('.') || d.ends_with(".local") || d.ends_with(".lan")
             }
             None => false,
         }
@@ -180,6 +183,7 @@ mod tests {
             "http://homeassistant.local:8123/api/",
             "http://hass.lan/api/",
             "http://localhost:8123/",
+            "http://homeassistant:8123/api/",
         ] {
             let u = url::Url::parse(raw).unwrap();
             assert!(c.allows_url(&u), "expected allowed: {raw}");
@@ -195,6 +199,8 @@ mod tests {
             "http://my.duckdns.org/",
             "http://[2001:4860:4860::8888]/",
             "http://evil.local.attacker.com/",
+            "http://com./",
+            "http://134744072/",
             "http://169.254.169.254/",
         ] {
             let u = url::Url::parse(raw).unwrap();
